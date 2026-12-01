@@ -95,11 +95,12 @@ SOLO_TAXONOMIA_UNAL = True  #@param {type:"boolean"}
 REENTRENAR_CON_TODO = True  #@param {type:"boolean"}
 SEMILLA = 42  #@param {type:"integer"}
 #@markdown ---
-#@markdown Nombres de columnas (vacío = detección automática):
-COL_RESUMEN = ""  #@param {type:"string"}
+#@markdown Nombres de columnas del Excel (no importan mayúsculas ni tildes; si no existen, se detectan automáticamente):
+COL_RESUMEN = "resumen"  #@param {type:"string"}
+COL_TONO = "tono"  #@param {type:"string"}
+COL_TEMA = "tema"  #@param {type:"string"}
+#@markdown Título opcional (vacío = no se usa):
 COL_TITULO = ""  #@param {type:"string"}
-COL_TONO = ""  #@param {type:"string"}
-COL_TEMA = ""  #@param {type:"string"}
 """)
 
 code(r"""
@@ -172,7 +173,11 @@ FORZADAS = {"resumen": COL_RESUMEN, "titulo": COL_TITULO, "tono": COL_TONO, "tem
 
 def elegir_columna(df, campo):
     if FORZADAS[campo]:
-        return FORZADAS[campo] if FORZADAS[campo] in df.columns else None
+        for c in df.columns:
+            if clave(c) == clave(FORZADAS[campo]):
+                return c
+        if campo == "titulo":
+            return None
     cols = sorted((c for c in df.columns if clave(c) in CANDIDATAS[campo]),
                   key=lambda c: CANDIDATAS[campo].index(clave(c)))
     if campo == "tema" and not ES_UNAL:
@@ -196,7 +201,7 @@ print(f"📄 {NOMBRE_ARCHIVO} · hoja «{HOJA}» · {len(datos):,} filas · app 
 for c, v in COLUMNAS.items():
     print(f"   {c:8s} → {v!r}")
 if not COLUMNAS["titulo"]:
-    print("⚠️ Sin columna de título: las apps sí lo usan al clasificar; incluirlo mejora la precisión.")
+    print("ℹ️ Se entrena solo con el resumen (sin título).")
 display(datos[[v for v in COLUMNAS.values() if v]].head(5))
 """)
 
@@ -252,6 +257,16 @@ for campo in ("tema", "tono"):
         continue
     crudas = datos[col].tolist()
     etiquetas = [etiqueta(v, campo) for v in crudas]
+    # Variantes de mayúsculas/tildes/espacios de una misma etiqueta → su forma más frecuente
+    formas = {}
+    for e in etiquetas:
+        if e:
+            formas.setdefault(clave(e), Counter())[e] += 1
+    canonica = {k: c.most_common(1)[0][0] for k, c in formas.items()}
+    unificadas = {e: canonica[clave(e)] for e in set(filter(None, etiquetas)) if canonica[clave(e)] != e}
+    if unificadas:
+        print(f"🔤 {campo}: etiquetas unificadas {unificadas}")
+    etiquetas = [canonica[clave(e)] if e else None for e in etiquetas]
     descartadas = Counter(str(v).strip() for v, e in zip(crudas, etiquetas) if e is None and clave(v) not in NO_ETIQUETA)
     por_texto = {}       # deduplicación: mismo texto con etiquetas distintas → mayoría
     for t, r, y in zip(titulos, resumenes, etiquetas):

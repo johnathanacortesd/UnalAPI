@@ -49,11 +49,9 @@ def _datos(temas, n=360):
         j = r.randrange(len(temas))
         tema = list(temas)[j]
         txt = " ".join(r.choice(RELLENO) for _ in range(20)) + " " + " ".join(r.choice(temas[tema]) for _ in range(4))
-        filas.append({"Título": f"Noticia {i} sobre {r.choice(temas[tema])}", "Resumen - Aclaracion": txt,
-                      "Tono": TONO[j], "Tema IA": tema.upper() if i % 5 == 0 else tema,
-                      "Temas Generales - Tema": tema, "Tema": "Indefinido"})
-    filas.append({"Título": "x", "Resumen - Aclaracion": "y", "Tono": "-", "Tema IA": "Sin clasificar",
-                  "Temas Generales - Tema": "-", "Tema": "-"})
+        # Formato real del Excel de entrenamiento: solo Resumen, Tono y Tema
+        filas.append({"Resumen": txt, "Tono": TONO[j], "Tema": tema.upper() if i % 5 == 0 else tema})
+    filas.append({"Resumen": "y", "Tono": "-", "Tema": "Sin clasificar"})
     return filas
 
 
@@ -139,7 +137,7 @@ def test_notebook_genera_pkl_compatibles(tmp_path, destino, motor, poda, precisi
     temas = TEMAS_UNAL if destino == "UnalAPI" else TEMAS_NISSAN
     filas = _datos(temas)
     pd.DataFrame(filas).to_excel(tmp_path / "noticias.xlsx", index=False)
-    _base_sintetica(str(tmp_path / "base"), [f["Título"] + " " + f["Resumen - Aclaracion"] for f in filas])
+    _base_sintetica(str(tmp_path / "base"), [f["Resumen"] for f in filas])
     (tmp_path / "runner.py").write_text(RUNNER)
     params = {"PERMITIR_CPU": True, "MODELO_BASE": "base", "BUSQUEDA": "rápida", "APP_DESTINO": destino,
               "MOTOR": motor, "PODA_VOCABULARIO": poda, "GUARDAR_EN": precision}
