@@ -518,6 +518,30 @@ def _normalizar_url(url: str) -> str:
     url = url.rstrip('/')
     return url
 
+# ── Modelos PKL incluidos en el repositorio (generados con colab/entrenar_model2vec.ipynb) ──
+CARPETA_MODELOS = Path(__file__).resolve().parent / "modelos"
+
+
+def pkl_repo(campo: str) -> Optional[str]:
+    """Ruta a modelos/modelo_tono.pkl o modelos/modelo_tema.pkl si existe en el repositorio."""
+    ruta = CARPETA_MODELOS / f"modelo_{campo}.pkl"
+    return str(ruta) if ruta.exists() else None
+
+
+@st.cache_resource(show_spinner=False)
+def info_pkl_repo(ruta: str, _mtime: float) -> str:
+    """Resumen legible del .pkl del repositorio (métricas guardadas por el notebook de Colab)."""
+    try:
+        modelo = joblib.load(ruta)
+        meta = getattr(getattr(modelo, "model", None), "config", {}).get("unal", {})
+    except Exception as e:
+        return f"{Path(ruta).name}: no se pudo leer ({e})"
+    if not meta:
+        return Path(ruta).name
+    return (f"{Path(ruta).name} · exactitud {meta.get('exactitud_prueba', 0):.1%} · "
+            f"F1 macro {meta.get('f1_macro_prueba', 0):.1%} · entrenado {meta.get('entrenado', '?')}")
+
+
 def analizar_tono_con_pkl(textos, pkl_file):
     try:
         pipeline = joblib.load(pkl_file)
@@ -1000,6 +1024,9 @@ def generate_output_excel(rows, km):
 # ======================================
 async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None):
     voceros = list(VOCEROS_POSITIVOS_DEFECTO) if voceros is None else voceros
+    if "PKL" in mode:   # si no se subió un .pkl, se usan los del repositorio (carpeta modelos/)
+        tpkl = tpkl or pkl_repo("tono")
+        epkl = epkl or pkl_repo("tema")
     st.session_state.update({'tokens_input': 0, 'tokens_output': 0})
     t0 = time.time()
     clf = None
@@ -1154,7 +1181,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                 row.update(rm2.get(row["expanded_index"], {}))
 
     gc.collect()
-    info_modelo = f"Modelo: {clf.modelo_activo}" if (clf and clf.modelo_activo) else "Modelo: PKL"
+    info_modelo = f"Modelo: {clf.modelo_activo}" if (clf and clf.modelo_activo) else "Modelo: PKL (sin API)"
 
     with st.status("Paso 5 · Generando informe", expanded=True) as s:
         st.session_state["output_data"]     = generate_output_excel(rows, km)
@@ -1335,17 +1362,24 @@ def main():
                     help="Las noticias donde intervienen estos voceros se marcan siempre como Positivo",
                 )
             with cr:
+                hay_pkl_repo = bool(pkl_repo("tono") and pkl_repo("tema"))
                 mode = st.radio(
                     "Modo de análisis",
-                    MODOS, index=0, key="mode",
-                    help=("Local gratis (Ollama): LLM abierto en tu equipo, sin API key. "
-                          "Palabras clave: reglas, sin IA ni descargas. "
-                          "PKL: modelos entrenados con entrenar_pkl.py."),
+                    MODOS, index=MODOS.index("Solo Modelos PKL") if hay_pkl_repo else 0, key="mode",
+                    help=("PKL: modelos entrenados en Colab (colab/entrenar_model2vec.ipynb), sin API key. "
+                          "Local gratis (Ollama): LLM abierto en tu equipo. "
+                          "Palabras clave: reglas, sin IA ni descargas."),
                 )
 
             tpkl, epkl = None, None
             if "PKL" in mode:
                 st.markdown('<div class="sec-label">Modelos PKL</div>', unsafe_allow_html=True)
+                for campo in ("tono", "tema"):
+                    ruta = pkl_repo(campo)
+                    if ruta:
+                        st.caption(f"✅ Del repositorio: {info_pkl_repo(ruta, os.path.getmtime(ruta))}")
+                if pkl_repo("tono") or pkl_repo("tema"):
+                    st.caption("Sube un .pkl solo si quieres reemplazar temporalmente el del repositorio.")
                 p1, p2 = st.columns(2)
                 tpkl = p1.file_uploader(
                     "Modelo de Sentimiento (.pkl)", type=["pkl"], key="tpkl",

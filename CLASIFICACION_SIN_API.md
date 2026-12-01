@@ -8,18 +8,50 @@ Estado a diciembre de 2026.
 
 | Opción | Precisión esperada | Costo / requisitos | En la app |
 |---|---|---|---|
+| **0. Model2Vec entrenado en Colab** (`colab/entrenar_model2vec.ipynb`) | Alta: aprende de sus noticias ya clasificadas y entiende sinónimos y contexto | Gratis. Se entrena en Colab con GPU; en la app solo usa numpy y **funciona en Streamlit Cloud** | Modo **"Solo Modelos PKL"**, con `modelos/*.pkl` |
 | **1. LLM abierto local con Ollama** (Qwen3.5 9B, Gemma 4) | La más alta sin API: entiende contexto con los mismos prompts que GPT | Gratis. PC con ~8 GB de RAM (mejor con GPU). No funciona en Streamlit Cloud | Modo **"Local gratis (Ollama)"** |
 | **2. Modelo propio entrenado con sus informes** (`entrenar_pkl.py`) | Alta si hay cientos de noticias por tema ya revisadas; imita las decisiones del equipo | Gratis, solo scikit-learn, milisegundos por noticia, funciona en Streamlit Cloud | Modo **"Solo Modelos PKL"** |
 | **3. Palabras clave** (`palabras_clave.py`) | Media: acierta los casos claros y falla en los ambiguos u opinión | Gratis, instantáneo, sin descargas | Modo **"Palabras clave (sin IA)"** |
 | 4. Zero-shot / embeddings (Hugging Face) | Media-alta para tema, más débil en tono | Gratis, descarga de 0,3–1,2 GB; necesita `torch` | No integrado (ver abajo) |
 
-**Recomendación:** Ollama con `qwen3.5:9b` para la mejor precisión. Si la app corre en Streamlit Cloud,
-entrenen el `.pkl` con los informes ya revisados y usen palabras clave como respaldo. Midan siempre
+**Recomendación para Streamlit Cloud:** opción 0 (Model2Vec entrenado en Colab), con los `.pkl` guardados
+en `modelos/`. Si la app corre en un equipo propio, Ollama con `qwen3.5:9b` también es una buena opción. Midan siempre
 con `evaluar_motores.py` sobre un informe revisado antes de cambiar de motor.
 
 ---
 
-## 1. LLM local con Ollama (recomendado)
+## 0. Model2Vec entrenado en Colab (recomendado para Streamlit)
+
+[Model2Vec](https://github.com/MinishLab/model2vec) parte de `minishlab/potion-multilingual-128M`, un
+modelo de embeddings estáticos entrenado en 101 idiomas, y lo ajusta con sus noticias en la GPU de Colab.
+El resultado es un `.pkl` que en la app solo necesita numpy, sin `torch` ni GPU, y clasifica miles de
+noticias por segundo.
+
+1. Abran [`colab/entrenar_model2vec.ipynb`](colab/entrenar_model2vec.ipynb) en Google Colab
+   (*Archivo → Abrir cuaderno → GitHub*, o súbanlo).
+2. Activen la GPU: *Entorno de ejecución → Cambiar tipo de entorno → GPU*.
+3. *Entorno de ejecución → Ejecutar todo*. El notebook pide el `.xlsx` con las columnas de
+   **resumen**, **tono** y **tema**; el **título** es opcional.
+4. El notebook:
+   - instala lo necesario en silencio y verifica la GPU;
+   - detecta las columnas, normaliza las etiquetas (`negativo ` → `Negativo`, mayúsculas y tildes de los
+     23 temas), elimina duplicados y separa entrenamiento, validación y prueba de forma estratificada;
+   - prueba 16 configuraciones por modelo (4 en modo rápido) en la GPU, con barras de progreso, y elige la
+     de mejor F1 macro en validación;
+   - muestra la exactitud, el F1, el reporte por clase y la matriz de confusión sobre noticias no vistas;
+   - reentrena con entrenamiento + prueba, comprime el modelo y descarga `modelo_tono.pkl` y `modelo_tema.pkl`.
+5. Suban los dos archivos a la carpeta `modelos/` del repositorio. La app los detecta y propone el modo
+   **"Solo Modelos PKL"**. También se pueden cargar en la app sin subirlos al repo.
+
+**Tamaño:** GitHub acepta archivos de hasta 100 MB. Con la poda *latino* (por defecto) se eliminan los
+tokens de alfabetos que no aparecen en noticias en español; si aun así un archivo pasa de 100 MB, el
+notebook avisa. En ese caso, usen `GUARDAR_EN = "int8"` o `PODA_VOCABULARIO = "datos"`. El notebook
+mide cuánta exactitud se pierde al comprimir (columna `exactitud_comprimido`).
+
+Para modificar el notebook, editen `colab/construir_notebook.py` y regenérenlo con
+`python colab/construir_notebook.py colab/entrenar_model2vec.ipynb`.
+
+## 1. LLM local con Ollama
 
 [Ollama](https://ollama.com) ejecuta modelos abiertos en su propio equipo. La app le envía el
 mismo prompt que a GPT y un JSON schema con `enum` (los 23 temas / 3 tonos), así que el modelo
