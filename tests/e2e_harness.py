@@ -54,7 +54,8 @@ buf = io.BytesIO(); wb.save(buf); buf.seek(0)
 
 async def main():
     try:
-        await app.run_full_process_async(buf, "Universidad Nacional", ["UNAL"], None, None, "API de OpenAI")
+        await app.run_full_process_async(buf, "Universidad Nacional", ["UNAL"], None, None,
+                                         os.environ.get("MODO", "API de OpenAI"))
     except Stop:
         print("STOP: la app se detuvo con error"); return 2
     out = openpyxl.load_workbook(io.BytesIO(st.session_state["output_data"]))
