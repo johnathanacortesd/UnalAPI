@@ -18,3 +18,14 @@ def normalize_title_for_comparison(title) -> str:
     if len(partes) > 1 and len(partes[-1].split()) <= 4:
         partes = partes[:-1]
     return re.sub(r"\W+", " ", " ".join(partes)).lower().strip()
+
+
+def texto_para_embedding(titulo, resumen, max_len=2200) -> str:
+    """
+    Texto de entrada para los modelos PKL (y para entrenarlos con entrenar_pkl.py).
+    Da más peso al resumen (Resumen - Aclaracion), que contiene el contenido sustancial.
+    Título: hasta 200 caracteres. Resumen: hasta 2000 caracteres, repetido una vez.
+    """
+    t = str(titulo or "").strip()[:200]
+    r = str(resumen or "").strip()[:2000]
+    return f"Título: {t}\nResumen: {r}\nContenido: {r}"

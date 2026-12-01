@@ -29,7 +29,8 @@ from clasificador import (
     SIN_CLASIFICAR, TEMA_RESIDUAL, TPM_LIMITE_DEFECTO, VOCEROS_POSITIVOS_DEFECTO,
     asegurar_tema, menciona_vocero, costo_usd,
 )
-from textos import normalize_title_for_comparison
+from textos import normalize_title_for_comparison, texto_para_embedding
+from clasificador_local import ClasificadorLocal, OLLAMA_URL_DEFECTO
 
 # ======================================
 # Configuración general
@@ -517,20 +518,6 @@ def _normalizar_url(url: str) -> str:
     url = url.rstrip('/')
     return url
 
-# ── Texto enriquecido para embedding: prioriza resumen largo ────────────────
-def texto_para_embedding(titulo, resumen, max_len=2200):
-    """
-    Construye el texto de embedding dando más peso al resumen (Resumen - Aclaracion),
-    que contiene el contenido sustancial de la noticia.
-    Título: hasta 200 chars (contexto rápido).
-    Resumen: hasta 2000 chars (contenido principal para clasificación).
-    """
-    t = str(titulo or "").strip()[:200]
-    r = str(resumen or "").strip()[:2000]
-    # Repetimos el resumen una vez extra para sesgar el embedding hacia su contenido
-    return f"Título: {t}\nResumen: {r}\nContenido: {r}"
-
-
 def analizar_tono_con_pkl(textos, pkl_file):
     try:
         pipeline = joblib.load(pkl_file)
@@ -575,7 +562,29 @@ def clasificar_temas_con_pkl(textos, pkl_file) -> Optional[list]:
 # ======================================
 # Ejecución de la IA (tono + tema) con GPT Luna
 # ======================================
-def crear_clasificador(marca, aliases, voceros=None):
+MODO_OLLAMA   = "Local gratis (Ollama)"
+MODO_PALABRAS = "Palabras clave (sin IA)"
+MODOS = ["API de OpenAI", MODO_OLLAMA, MODO_PALABRAS, "Híbrido (PKL + API)", "Solo Modelos PKL"]
+
+
+def _secret(nombre, defecto=None):
+    try:
+        return st.secrets.get(nombre, defecto)
+    except Exception:
+        return defecto
+
+
+def crear_clasificador(marca, aliases, voceros=None, mode="API de OpenAI"):
+    """API de OpenAI, o motor local sin API key (Ollama / palabras clave) según el modo."""
+    if mode in (MODO_OLLAMA, MODO_PALABRAS):
+        return ClasificadorLocal(
+            marca, aliases,
+            motor="ollama" if mode == MODO_OLLAMA else "palabras",
+            modelo=_secret("OLLAMA_MODEL") or os.environ.get("OLLAMA_MODEL"),
+            url=_secret("OLLAMA_URL") or os.environ.get("OLLAMA_HOST") or OLLAMA_URL_DEFECTO,
+            concurrencia=int(_secret("OLLAMA_CONCURRENCIA", 2)),
+            voceros_positivos=voceros,
+        )
     try:
         api_key = st.secrets["OPENAI_API_KEY"]
     except Exception:
@@ -649,7 +658,8 @@ async def correr_ia(clf, coro):
         return await coro
     except ErrorClasificador as e:
         await clf.cerrar()
-        st.error(f"❌ No se pudo usar la API de OpenAI. No se generó ninguna clasificación.\n\n{e}")
+        origen = "el modelo local" if isinstance(clf, ClasificadorLocal) else "la API de OpenAI"
+        st.error(f"❌ No se pudo usar {origen}. No se generó ninguna clasificación.\n\n{e}")
         st.stop()
 
 
@@ -1090,7 +1100,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
         # Solo se omite la API si se usan PKL para tono y tema
         necesita_api = not df_target.empty and not ("Solo Modelos PKL" in mode and tpkl and epkl)
         if necesita_api:
-            clf = crear_clasificador(bn, ba, voceros)
+            clf = crear_clasificador(bn, ba, voceros, mode)
             with st.status("Verificando modelo de IA...", expanded=True) as s:
                 modelo = await correr_ia(clf, clf.verificar())
                 s.update(label=f"✓ Modelo de IA en uso: {modelo}", state="complete")
@@ -1103,7 +1113,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                     res = analizar_tono_con_pkl(txt_target, tpkl)
                     if res is None: st.stop()
                     tonos = aplicar_voceros([r["tono"] for r in res], titulos_target, resumenes_target, voceros)
-                elif "API" in mode:
+                elif clf is not None and mode != "Solo Modelos PKL":
                     tonos = await correr_ia(clf, clf.clasificar_tonos(
                         titulos_target, resumenes_target, _progreso(pb, "Evaluando tono")))
                 else:
@@ -1162,7 +1172,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
         s.update(label=f"✓ Completado · {info_modelo}", state="complete")
 
 
-async def run_quick_async(df, tc, sc, bn, al, voceros=None):
+async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="API de OpenAI"):
     voceros = list(VOCEROS_POSITIVOS_DEFECTO) if voceros is None else voceros
     st.session_state.update({'tokens_input': 0, 'tokens_output': 0})
 
@@ -1194,7 +1204,7 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None):
         titulos_list   = [titulos_all[i] for i in pos_target]
         resumenes_list = [resumenes_all[i] for i in pos_target]
 
-        clf = crear_clasificador(bn, al, voceros)
+        clf = crear_clasificador(bn, al, voceros, mode)
         with st.status("Verificando modelo de IA...", expanded=True) as s:
             modelo = await correr_ia(clf, clf.verificar())
             s.update(label=f"✓ Modelo de IA en uso: {modelo}", state="complete")
@@ -1276,6 +1286,7 @@ def render_quick_tab():
             bn  = st.text_input("Marca",     value="Universidad Nacional")
             bat = st.text_input("Alias (;)", value="Universidad Nacional de Colombia; UNAL")
             vqt = st.text_input("Voceros con tono positivo (;)", value=VOCEROS_DEFECTO_TXT)
+            qmode = st.radio("Motor", ["API de OpenAI", MODO_OLLAMA, MODO_PALABRAS], index=0, horizontal=True)
             if st.form_submit_button("Analizar", use_container_width=True, type="primary"):
                 if not bn:
                     st.error("Indica la marca.")
@@ -1283,7 +1294,7 @@ def render_quick_tab():
                     al = [a.strip() for a in bat.split(";") if a.strip()]
                     with st.spinner("Procesando..."):
                         st.session_state.quick_result = asyncio.run(
-                            run_quick_async(st.session_state.quick_df.copy(), tc, sc, bn, al, leer_voceros(vqt))
+                            run_quick_async(st.session_state.quick_df.copy(), tc, sc, bn, al, leer_voceros(vqt), qmode)
                         )
                     st.rerun()
         if st.button("Otro archivo"):
@@ -1326,8 +1337,10 @@ def main():
             with cr:
                 mode = st.radio(
                     "Modo de análisis",
-                    ["API de OpenAI", "Híbrido (PKL + API)", "Solo Modelos PKL"],
-                    index=0, key="mode"
+                    MODOS, index=0, key="mode",
+                    help=("Local gratis (Ollama): LLM abierto en tu equipo, sin API key. "
+                          "Palabras clave: reglas, sin IA ni descargas. "
+                          "PKL: modelos entrenados con entrenar_pkl.py."),
                 )
 
             tpkl, epkl = None, None

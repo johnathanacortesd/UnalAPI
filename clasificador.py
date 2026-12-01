@@ -248,6 +248,25 @@ SISTEMA_TONO_TPL = (
 )
 
 
+def construir_sistema_tono(marca: str, aliases: Sequence[str], voceros: Sequence[str]) -> str:
+    """Prompt de sistema para TONO (lo usan la API de OpenAI y el motor local con Ollama)."""
+    alias_txt = f" (también llamada: {', '.join(aliases)})" if aliases else ""
+    if voceros:
+        regla = (
+            "VOCEROS: las intervenciones, declaraciones o análisis de "
+            + ", ".join(voceros)
+            + " (vocero oficial de la institución) son SIEMPRE POSITIVAS, aunque hable de "
+            "problemas o retos del país o del sector: la institución aparece como referente.\n"
+        )
+    else:
+        regla = ""
+    regla += (
+        "Cuando un directivo de la institución (rector, vicerrector, decano) analiza un reto o "
+        "problema del país o del sector educativo, NO es negativo para la institución.\n"
+    )
+    return SISTEMA_TONO_TPL.format(marca=marca, aliases=alias_txt, regla_voceros=regla)
+
+
 def _esquema(campo: str, valores: Sequence[str]) -> dict:
     return {
         "type": "object",
@@ -312,44 +331,8 @@ def menciona_vocero(titulo: str, resumen: str, voceros: Sequence[str]) -> Option
     return None
 
 
-# Palabras clave para el respaldo de TEMA (solo si la API no respondió tras todos los reintentos).
-# Orden = prioridad (las específicas primero, la residual nunca aparece aquí).
-_PALABRAS_TEMA: List[tuple] = [
-    ("Reforma a la educación superior", ("ley 30", "reforma a la educacion superior", "reforma de la educacion superior")),
-    ("Acreditación y calidad educativa", ("acreditacion", "ranking", "qs ", "scimago", "times higher")),
-    ("Propiedad intelectual y derechos de autor", ("derechos de autor", "propiedad intelectual", "acceso abierto")),
-    ("Crisis o emergencia institucional", ("intervencion", "escandalo", "crisis institucional", "paro indefinido")),
-    ("Conflicto, orden público y seguridad", ("bloqueo", "bloquean", "tropel", "protesta", "disturbio", "esmad", "vandal", "agresion", "seguridad")),
-    ("Financiamiento y presupuesto", ("presupuesto", "deficit", "financiacion", "financiamiento", "recursos economicos", "billones", "millones de pesos")),
-    ("Relaciones con el Estado y política pública", ("congreso", "ministerio", "ministra", "ministro", "gobierno nacional", "politica publica")),
-    ("Política y gestión institucional", ("rector", "consejo superior", "consejo academico", "estatuto", "vicerrector")),
-    ("Salud pública y ciencias de la salud", ("salud", "medicina", "hospital", "enfermedad", "virus", "epidemi", "clinic")),
-    ("Medio ambiente y sostenibilidad", ("ambiental", "clima", "biodiversidad", "ecolog", "sostenib", "energia")),
-    ("Innovación y transferencia tecnológica", ("patente", "spin-off", "spin off", "emprendimiento", "prototipo")),
-    ("Relación universidad-empresa", ("empresa", "sector privado", "industria")),
-    ("Tecnología e innovación digital", ("inteligencia artificial", "digital", "ciberseguridad", "plataforma virtual", "software")),
-    ("Internacionalización", ("internacional", "intercambio", "doble titulacion", "movilidad academica", "extranjer")),
-    ("Infraestructura y campus", ("edificio", "obra", "construccion", "infraestructura", "laboratorio", "sede")),
-    ("Bienestar universitario", ("beca", "bienestar", "salud mental", "apoyo alimentario", "subsidio", "permanencia")),
-    ("Diversidad e inclusión", ("genero", "inclusion", "discapacidad", "indigena", "afro", "lgbt")),
-    ("Cultura y patrimonio", ("museo", "cultura", "arte", "patrimonio", "concierto", "exposicion", "festival")),
-    ("Extensión y proyección social", ("comunidad", "territorio", "voluntari", "extension")),
-    ("Investigación y ciencia", ("investigacion", "investigador", "cientific", "estudio", "hallazgo")),
-    ("Formación académica", ("programa", "pregrado", "posgrado", "maestria", "doctorado", "admision", "carrera", "bachiller")),
-    ("Opinión y análisis experto", ("profesor", "experto", "docente", "analista", "columna", "opinion")),
-]
-
-
-def tema_por_palabras_clave(titulo: str, resumen: str) -> str:
-    """Respaldo determinista: SIEMPRE devuelve un tema de la taxonomía."""
-    t = _normalizar(titulo)
-    r = _normalizar(resumen)[:TEXTO_MAX_TEMA]
-    mejor, mejor_puntaje = TEMA_RESIDUAL, 0
-    for tema, claves in _PALABRAS_TEMA:
-        puntaje = sum(3 * t.count(k) + r.count(k) for k in claves)
-        if puntaje > mejor_puntaje:
-            mejor, mejor_puntaje = tema, puntaje
-    return mejor
+# Respaldo de TEMA por palabras clave (módulo palabras_clave.py, sin IA ni API key).
+from palabras_clave import tema_por_palabras_clave, tono_por_palabras_clave  # noqa: E402,F401
 
 
 def asegurar_tema(tema: Optional[str], titulo: str = "", resumen: str = "") -> str:
@@ -467,23 +450,7 @@ class ClasificadorIA:
         self._espera_base = espera_base
         self._pausa_hasta = 0.0   # pausa GLOBAL: tras un 429 todas las tareas esperan
 
-        alias_txt = f" (también llamada: {', '.join(self.aliases)})" if self.aliases else ""
-        if self.voceros:
-            regla = (
-                "VOCEROS: las intervenciones, declaraciones o análisis de "
-                + ", ".join(self.voceros)
-                + " (vocero oficial de la institución) son SIEMPRE POSITIVAS, aunque hable de "
-                "problemas o retos del país o del sector: la institución aparece como referente.\n"
-            )
-        else:
-            regla = ""
-        regla += (
-            "Cuando un directivo de la institución (rector, vicerrector, decano) analiza un reto o "
-            "problema del país o del sector educativo, NO es negativo para la institución.\n"
-        )
-        self._sistema_tono = SISTEMA_TONO_TPL.format(
-            marca=self.marca, aliases=alias_txt, regla_voceros=regla
-        )
+        self._sistema_tono = construir_sistema_tono(self.marca, self.aliases, self.voceros)
 
     # ── infraestructura ──────────────────────────────────────────────────────
     def _cliente(self) -> AsyncOpenAI:
