@@ -518,7 +518,7 @@ def _normalizar_url(url: str) -> str:
     url = url.rstrip('/')
     return url
 
-# ── Modelos PKL incluidos en el repositorio (generados con colab/entrenar_model2vec.ipynb) ──
+# ── Modelos PKL incluidos en el repositorio (generados con colab/entrenar_tono_tema.ipynb) ──
 CARPETA_MODELOS = Path(__file__).resolve().parent / "modelos"
 
 
@@ -533,7 +533,8 @@ def info_pkl_repo(ruta: str, _mtime: float) -> str:
     """Resumen legible del .pkl del repositorio (métricas guardadas por el notebook de Colab)."""
     try:
         modelo = joblib.load(ruta)
-        meta = getattr(getattr(modelo, "model", None), "config", {}).get("unal", {})
+        cfg = getattr(getattr(modelo, "model", None), "config", {}) or {}
+        meta = cfg.get("metricas") or cfg.get("unal") or {}
     except Exception as e:
         return f"{Path(ruta).name}: no se pudo leer ({e})"
     if not meta:
@@ -1366,7 +1367,7 @@ def main():
                 mode = st.radio(
                     "Modo de análisis",
                     MODOS, index=MODOS.index("Solo Modelos PKL") if hay_pkl_repo else 0, key="mode",
-                    help=("PKL: modelos entrenados en Colab (colab/entrenar_model2vec.ipynb), sin API key. "
+                    help=("PKL: modelos entrenados en Colab (colab/entrenar_tono_tema.ipynb), sin API key. "
                           "Local gratis (Ollama): LLM abierto en tu equipo. "
                           "Palabras clave: reglas, sin IA ni descargas."),
                 )

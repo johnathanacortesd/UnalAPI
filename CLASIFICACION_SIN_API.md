@@ -8,48 +8,64 @@ Estado a diciembre de 2026.
 
 | Opción | Precisión esperada | Costo / requisitos | En la app |
 |---|---|---|---|
-| **0. Model2Vec entrenado en Colab** (`colab/entrenar_model2vec.ipynb`) | Alta: aprende de sus noticias ya clasificadas y entiende sinónimos y contexto | Gratis. Se entrena en Colab con GPU; en la app solo usa numpy y **funciona en Streamlit Cloud** | Modo **"Solo Modelos PKL"**, con `modelos/*.pkl` |
+| **0. .pkl entrenados en Colab** (`colab/entrenar_tono_tema.ipynb`: Model2Vec en GPU vs. TF-IDF, gana el más preciso) | Alta: aprende de sus noticias ya clasificadas | Gratis. Se entrena en Colab con GPU; en la app solo usa numpy/scikit-learn y **funciona en Streamlit Cloud** | Modo **"Solo Modelos PKL"**, con `modelos/*.pkl` |
 | **1. LLM abierto local con Ollama** (Qwen3.5 9B, Gemma 4) | La más alta sin API: entiende contexto con los mismos prompts que GPT | Gratis. PC con ~8 GB de RAM (mejor con GPU). No funciona en Streamlit Cloud | Modo **"Local gratis (Ollama)"** |
 | **2. Modelo propio entrenado con sus informes** (`entrenar_pkl.py`) | Alta si hay cientos de noticias por tema ya revisadas; imita las decisiones del equipo | Gratis, solo scikit-learn, milisegundos por noticia, funciona en Streamlit Cloud | Modo **"Solo Modelos PKL"** |
 | **3. Palabras clave** (`palabras_clave.py`) | Media: acierta los casos claros y falla en los ambiguos u opinión | Gratis, instantáneo, sin descargas | Modo **"Palabras clave (sin IA)"** |
 | 4. Zero-shot / embeddings (Hugging Face) | Media-alta para tema, más débil en tono | Gratis, descarga de 0,3–1,2 GB; necesita `torch` | No integrado (ver abajo) |
 
-**Recomendación para Streamlit Cloud:** opción 0 (Model2Vec entrenado en Colab), con los `.pkl` guardados
+**Recomendación para Streamlit Cloud:** opción 0 (notebook de Colab), con los `.pkl` guardados
 en `modelos/`. Si la app corre en un equipo propio, Ollama con `qwen3.5:9b` también es una buena opción. Midan siempre
 con `evaluar_motores.py` sobre un informe revisado antes de cambiar de motor.
 
 ---
 
-## 0. Model2Vec entrenado en Colab (recomendado para Streamlit)
+## 0. Notebook de Colab: .pkl de tono y tema (recomendado para Streamlit)
 
-[Model2Vec](https://github.com/MinishLab/model2vec) parte de `minishlab/potion-multilingual-128M`, un
-modelo de embeddings estáticos entrenado en 101 idiomas, y lo ajusta con sus noticias en la GPU de Colab.
-El resultado es un `.pkl` que en la app solo necesita numpy, sin `torch` ni GPU, y clasifica miles de
-noticias por segundo.
+[`colab/entrenar_tono_tema.ipynb`](colab/entrenar_tono_tema.ipynb) entrena los dos clasificadores con un
+Excel de noticias ya clasificadas y genera los `.pkl` listos para la app. Sirve para **UnalAPI** y para
+**limpieza-nissan_chery**: en el paso 2 se elige la app destino, y los archivos salen con el nombre y el
+formato de entrada que esa app ya usa.
 
-1. Abran [`colab/entrenar_model2vec.ipynb`](colab/entrenar_model2vec.ipynb) en Google Colab
-   (*Archivo → Abrir cuaderno → GitHub*, o súbanlo).
+| App destino | Archivos | Texto que recibe el modelo |
+|---|---|---|
+| UnalAPI | `modelos/modelo_tono.pkl`, `modelos/modelo_tema.pkl` | `texto_para_embedding(título, resumen)` |
+| limpieza-nissan_chery | `pipeline_sentimiento.pkl`, `pipeline_tema.pkl` (raíz) | tono: `título + " " + resumen`; tema: lo mismo sin stopwords de NLTK |
+
+El notebook entrena dos familias de modelos y exporta la más precisa en noticias no vistas:
+
+- **Model2Vec** ([`minishlab/potion-multilingual-128M`](https://huggingface.co/minishlab/potion-multilingual-128m),
+  embeddings estáticos multilingües de 2025) ajustado en la **GPU**, con 16 configuraciones (4 en modo rápido).
+  En la app necesita `model2vec` (solo numpy, sin `torch`).
+- **TF-IDF de palabras y caracteres + SVM o regresión logística** (scikit-learn), con 14 configuraciones.
+  En la app solo necesita `scikit-learn`, igual que los `.pkl` actuales de Nissan.
+
+En modo *automático*, Model2Vec gana solo si supera a scikit-learn por al menos 0,5 puntos de F1 macro;
+si no, se exporta el de scikit-learn y la app no necesita dependencias nuevas.
+
+Pasos:
+1. Abran el notebook en Google Colab (*Archivo → Abrir cuaderno → GitHub*, o súbanlo).
 2. Activen la GPU: *Entorno de ejecución → Cambiar tipo de entorno → GPU*.
-3. *Entorno de ejecución → Ejecutar todo*. El notebook pide el `.xlsx` con las columnas de
-   **resumen**, **tono** y **tema**; el **título** es opcional.
-4. El notebook:
-   - instala lo necesario en silencio y verifica la GPU;
-   - detecta las columnas, normaliza las etiquetas (`negativo ` → `Negativo`, mayúsculas y tildes de los
-     23 temas), elimina duplicados y separa entrenamiento, validación y prueba de forma estratificada;
-   - prueba 16 configuraciones por modelo (4 en modo rápido) en la GPU, con barras de progreso, y elige la
-     de mejor F1 macro en validación;
-   - muestra la exactitud, el F1, el reporte por clase y la matriz de confusión sobre noticias no vistas;
-   - reentrena con entrenamiento + prueba, comprime el modelo y descarga `modelo_tono.pkl` y `modelo_tema.pkl`.
-5. Suban los dos archivos a la carpeta `modelos/` del repositorio. La app los detecta y propone el modo
-   **"Solo Modelos PKL"**. También se pueden cargar en la app sin subirlos al repo.
+3. En el paso 2 elijan la app destino y *Entorno de ejecución → Ejecutar todo*. El notebook pide el
+   `.xlsx` con **resumen**, **tono** y **tema**; el **título** es opcional pero recomendado, porque las
+   apps lo usan. En Nissan/Chery el tema que se entrena es la columna `Temas Generales - Tema`.
+4. El notebook normaliza etiquetas (`negativo ` → `Negativo`, `1/0/-1` → tonos, mayúsculas y tildes),
+   descarta `Duplicada`, `-`, `No aplica` y `Sin clasificar`, elimina duplicados y separa entrenamiento,
+   validación y prueba de forma estratificada. Después muestra la comparación, el reporte por clase y la
+   matriz de confusión, y descarga los `.pkl`, ya verificados recargándolos como lo hace la app.
+5. Copien los `.pkl` al repositorio de la app y fijen en `requirements.txt` las versiones que el
+   notebook imprime al final (`scikit-learn==…` y, si ganó Model2Vec, `model2vec==…`). En UnalAPI, la
+   app detecta `modelos/*.pkl` y propone el modo **"Solo Modelos PKL"**. En Nissan/Chery no hay que
+   cambiar `app.py`.
 
-**Tamaño:** GitHub acepta archivos de hasta 100 MB. Con la poda *latino* (por defecto) se eliminan los
-tokens de alfabetos que no aparecen en noticias en español; si aun así un archivo pasa de 100 MB, el
-notebook avisa. En ese caso, usen `GUARDAR_EN = "int8"` o `PODA_VOCABULARIO = "datos"`. El notebook
-mide cuánta exactitud se pierde al comprimir (columna `exactitud_comprimido`).
+**Tamaño:** GitHub acepta archivos de hasta 100 MB. Los de scikit-learn pesan pocos MB. En los de
+Model2Vec, la poda *latino* (por defecto) elimina tokens de alfabetos que no aparecen en noticias en
+español; si aun así un archivo pasa de 100 MB, el notebook avisa. En ese caso, usen
+`GUARDAR_EN = "int8"` o `PODA_VOCABULARIO = "datos"`. La columna `exactitud_exportado` muestra la
+exactitud después de comprimir.
 
 Para modificar el notebook, editen `colab/construir_notebook.py` y regenérenlo con
-`python colab/construir_notebook.py colab/entrenar_model2vec.ipynb`.
+`python colab/construir_notebook.py colab/entrenar_tono_tema.ipynb`.
 
 ## 1. LLM local con Ollama
 
