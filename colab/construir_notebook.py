@@ -1,7 +1,8 @@
 """
-Genera colab/entrenar_tono_tema.ipynb a partir de las celdas definidas aquí.
-Para cambiar el notebook, edita este archivo y ejecuta:
-    python colab/construir_notebook.py colab/entrenar_tono_tema.ipynb
+Genera el notebook colab/entrenar_tono_tema.ipynb y el script colab/entrenar_tono_tema.py
+(el mismo código, para pegarlo en una celda de Colab) a partir de las celdas definidas aquí.
+Para cambiarlos, edita este archivo y ejecuta:
+    python colab/construir_notebook.py colab/entrenar_tono_tema.ipynb colab/entrenar_tono_tema.py
 """
 import json
 import sys
@@ -45,7 +46,13 @@ es opcional, pero mejora la precisión porque las apps también lo usan).
 
 code(r"""
 #@title 1 · Instalación silenciosa y GPU
-!pip install -q "model2vec[train]==0.11.0" openpyxl nltk > /tmp/pip.log 2>&1 && echo "✅ Dependencias instaladas" || (tail -n 30 /tmp/pip.log; exit 1)
+import subprocess, sys
+_pip = subprocess.run([sys.executable, "-m", "pip", "install", "-q", "model2vec[train]==0.11.0", "openpyxl", "nltk"],
+                      capture_output=True, text=True)
+if _pip.returncode != 0:
+    print(_pip.stdout[-3000:], _pip.stderr[-3000:])
+    raise SystemExit("❌ Falló la instalación de dependencias")
+print("✅ Dependencias instaladas")
 
 import torch, sklearn
 PERMITIR_CPU = False  #@param {type:"boolean"}
@@ -526,3 +533,25 @@ nb = {
 with open(sys.argv[1], "w", encoding="utf-8") as f:
     json.dump(nb, f, ensure_ascii=False, indent=1)
 print("ok", len(celdas), "celdas")
+
+if len(sys.argv) > 2:   # versión .py: todas las celdas de código en un solo script
+    intro = "".join(celdas[0]["source"])
+    partes = [
+        '"""\n'
+        "ENTRENAMIENTO DE LOS .pkl DE TONO Y TEMA (Colab)\n\n"
+        "Uso: en Google Colab activa la GPU (Entorno de ejecución → Cambiar tipo de entorno → GPU),\n"
+        "pega TODO este archivo en una celda y ejecútala. Te pedirá el .xlsx.\n"
+        "Antes de ejecutar, ajusta los parámetros de la sección 2 (APP_DESTINO, MOTOR, columnas…).\n\n"
+        "Archivo generado por colab/construir_notebook.py: no lo edites a mano.\n"
+        '"""\n'
+        "try:\n    display\nexcept NameError:          # fuera de Colab/Jupyter\n    display = print\n"
+    ]
+    for c in celdas[1:]:
+        if c["cell_type"] != "code":
+            continue
+        src = "".join(c["source"])
+        titulo = src.splitlines()[0].replace("#@title", "").strip()
+        partes.append(f"\n\n# %% {'=' * 70}\n# {titulo}\n# {'=' * 73}\n" + src + "\n")
+    with open(sys.argv[2], "w", encoding="utf-8") as f:
+        f.write("".join(partes))
+    print("ok", sys.argv[2])

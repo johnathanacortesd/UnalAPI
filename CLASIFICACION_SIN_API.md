@@ -65,7 +65,8 @@ español; si aun así un archivo pasa de 100 MB, el notebook avisa. En ese caso,
 exactitud después de comprimir.
 
 Para modificar el notebook, editen `colab/construir_notebook.py` y regenérenlo con
-`python colab/construir_notebook.py colab/entrenar_tono_tema.ipynb`.
+`python colab/construir_notebook.py colab/entrenar_tono_tema.ipynb colab/entrenar_tono_tema.py`.
+El mismo código está en [`colab/entrenar_tono_tema.py`](colab/entrenar_tono_tema.py) para pegarlo en una sola celda de Colab.
 
 ## 1. LLM local con Ollama
 
