@@ -55,7 +55,8 @@ if _pip.returncode != 0:
 print("✅ Dependencias instaladas")
 
 import torch, sklearn
-PERMITIR_CPU = False  #@param {type:"boolean"}
+#@markdown Sin GPU el script sigue funcionando: scikit-learn no la necesita y Model2Vec entrena con los embeddings congelados (≈10× más rápido en CPU).
+PERMITIR_CPU = True  #@param {type:"boolean"}
 
 if torch.cuda.is_available():
     gpu = torch.cuda.get_device_properties(0)
@@ -65,7 +66,8 @@ if torch.cuda.is_available():
     torch.backends.cudnn.benchmark = True
     DISPOSITIVO = "cuda"
 elif PERMITIR_CPU:
-    print("⚠️ Sin GPU: Model2Vec se entrenará en CPU (más lento).")
+    print(f"⚠️ Sin GPU · scikit-learn {sklearn.__version__}. Model2Vec se entrenará en CPU con los embeddings congelados "
+          "y 4 configuraciones por campo (para no tardar horas). Para la máxima precisión de Model2Vec, usa una GPU.")
     DISPOSITIVO = "cpu"
 else:
     raise SystemExit("❌ No hay GPU. Entorno de ejecución → Cambiar tipo de entorno → GPU, y vuelve a ejecutar todo.")
@@ -84,6 +86,8 @@ MODELO_BASE = "minishlab/potion-multilingual-128M"  #@param ["minishlab/potion-m
 #@markdown Tamaño de lote de Model2Vec en GPU: *auto* (mejor precisión) o un número fijo grande para exprimir la GPU.
 LOTE = "auto"  #@param ["auto", "128", "256", "512", "1024", "2048"]
 MAX_TOKENS = 2048  #@param {type:"integer"}
+#@markdown Tope de epochs por configuración de Model2Vec (se detiene antes si la validación deja de mejorar 5 epochs seguidas):
+MAX_EPOCAS = 30  #@param {type:"integer"}
 #@markdown **Tamaño del .pkl de Model2Vec** (GitHub admite hasta 100 MB por archivo): *latino* quita alfabetos que no aparecen en español; *datos* deja solo las palabras de tu Excel.
 PODA_VOCABULARIO = "latino"  #@param ["latino", "datos", "ninguna"]
 GUARDAR_EN = "float16"  #@param ["float16", "int8", "float32"]
@@ -366,19 +370,22 @@ logging.getLogger("model2vec").setLevel(logging.WARNING)
 _trainer.tqdm = functools.partial(tqdm, leave=False)   # barras por época que se limpian solas
 BATCH = None if LOTE == "auto" else int(LOTE)
 
-if BUSQUEDA == "completa":
+EN_CPU = DISPOSITIVO == "cpu"
+if BUSQUEDA == "completa" and not EN_CPU:
     REJILLA = [dict(n_layers=n, hidden_dim=512, learning_rate=lr, token_dropout=td, class_weight=cw)
                for n, lr, td, cw in itertools.product([0, 1], [1e-3, 3e-3], [0.0, 0.1], [None, "balanced"])]
 else:
-    REJILLA = [dict(n_layers=n, hidden_dim=512, learning_rate=1e-3, token_dropout=0.1, class_weight=cw)
+    # En CPU solo se entrena la cabeza (embeddings congelados): admite una tasa de aprendizaje mayor
+    REJILLA = [dict(n_layers=n, hidden_dim=512, learning_rate=3e-3 if EN_CPU else 1e-3, token_dropout=0.1, class_weight=cw)
                for n, cw in itertools.product([0, 1], [None, "balanced"])]
 
 
 def entrenar_m2v(cfg, X, y, X_val, y_val):
     cfg = dict(cfg)
     clf = StaticModelForClassification.from_static_model(
-        model=BASE, n_layers=cfg.pop("n_layers"), hidden_dim=cfg.pop("hidden_dim"), max_length=MAX_TOKENS)
-    return clf.fit(X, y, X_val=X_val, y_val=y_val, batch_size=BATCH, device=DISPOSITIVO,
+        model=BASE, n_layers=cfg.pop("n_layers"), hidden_dim=cfg.pop("hidden_dim"), max_length=MAX_TOKENS,
+        freeze=EN_CPU)
+    return clf.fit(X, y, X_val=X_val, y_val=y_val, batch_size=BATCH, device=DISPOSITIVO, max_epochs=MAX_EPOCAS,
                    random_seed=SEMILLA, early_stopping_patience=5, **cfg)
 
 
