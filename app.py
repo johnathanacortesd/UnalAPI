@@ -29,7 +29,13 @@ from clasificador import (
     SIN_CLASIFICAR, TEMA_RESIDUAL, TPM_LIMITE_DEFECTO, VOCEROS_POSITIVOS_DEFECTO,
     asegurar_tema, menciona_vocero, costo_usd,
 )
-from textos import normalize_title_for_comparison, texto_para_embedding
+from textos import (
+    agrupar_noticias_similares,
+    extraer_texto_unal,
+    normalize_title_for_comparison,
+    texto_para_embedding,
+    unificar_por_grupo,
+)
 from clasificador_local import ClasificadorLocal, OLLAMA_URL_DEFECTO
 
 # ======================================
@@ -543,11 +549,25 @@ def info_pkl_repo(ruta: str, _mtime: float) -> str:
             f"F1 macro {meta.get('f1_macro_prueba', 0):.1%} · entrenado {meta.get('entrenado', '?')}")
 
 
-def analizar_tono_con_pkl(textos, pkl_file):
+def _predecir_pkl(pipeline, textos, grupos=None):
+    predicciones = list(pipeline.predict(textos))
+    if grupos is None:
+        return predicciones
+    scores, clases = None, getattr(pipeline, "classes_", None)
+    if clases is not None:
+        if hasattr(pipeline, "decision_function"):
+            scores = pipeline.decision_function(textos)
+        elif hasattr(pipeline, "predict_proba"):
+            scores = pipeline.predict_proba(textos)
+    return unificar_por_grupo(predicciones, grupos, scores=scores, clases=clases)
+
+
+def analizar_tono_con_pkl(textos, pkl_file, grupos=None):
     try:
         pipeline = joblib.load(pkl_file)
         TM = {1: "Positivo", "1": "Positivo", 0: "Neutro", "0": "Neutro", -1: "Negativo", "-1": "Negativo"}
-        return [{"tono": TM.get(p, str(p).title())} for p in pipeline.predict(textos)]
+        preds = _predecir_pkl(pipeline, textos, grupos=grupos)
+        return [{"tono": TM.get(p, str(p).title())} for p in preds]
     except Exception as e:
         st.error(f"Error pkl: {e}")
         return None
@@ -568,10 +588,10 @@ def _fallback_tema_semantico(raw: str) -> str:
             best = nombre
     return best
 
-def clasificar_temas_con_pkl(textos, pkl_file) -> Optional[list]:
+def clasificar_temas_con_pkl(textos, pkl_file, grupos=None) -> Optional[list]:
     try:
         pipeline = joblib.load(pkl_file)
-        predicciones = pipeline.predict(textos)
+        predicciones = _predecir_pkl(pipeline, textos, grupos=grupos)
         resultados = []
         for p in predicciones:
             p_str = str(p).strip()
@@ -923,7 +943,7 @@ def generate_output_excel(rows, km):
         "Nro. Pagina", "Dimensión", "Duración - Nro. Caracteres",
         "CPE", "Tier", "Audiencia", "Tono", "Tono IA", "Tema IA",
         "Link Nota", "Resumen - Aclaracion", "Link (Streaming - Imagen)", "Menciones - Empresa",
-        "ID duplicada"
+        "ID duplicada", "texto"
     ]
 
     ORDER_OTROS = [
@@ -1005,7 +1025,7 @@ def generate_output_excel(rows, km):
 
         for i, col_name in enumerate(cols_order, start=1):
             letter = ws.cell(row=1, column=i).column_letter
-            if col_name in ['Título', 'Resumen - Aclaracion']:
+            if col_name in ['Título', 'Resumen - Aclaracion', 'texto']:
                 ws.column_dimensions[letter].width = 50
             elif col_name in ['Link Nota', 'Link (Streaming - Imagen)']:
                 ws.column_dimensions[letter].width = 15
@@ -1109,6 +1129,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
         # Valores por defecto: lo que no se procese queda VISIBLE como "Sin clasificar"
         df[km["tonoiai"]] = SIN_CLASIFICAR
         df[km["tema"]] = SIN_CLASIFICAR
+        df["texto"] = ""
 
         # Solo UNAL (acepta ambas variaciones de la marca)
         is_target = df[km["menciones"]].astype(str).str.strip().isin([
@@ -1123,7 +1144,27 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
         pos_target = [i for i, v in enumerate(is_target.tolist()) if v]
         titulos_target   = [titulos_all[i] for i in pos_target]
         resumenes_target = [resumenes_all[i] for i in pos_target]
-        txt_target = [texto_para_embedding(titulos_target[i], resumenes_target[i]) for i in range(len(pos_target))]
+
+        extractos_target, resumenes_analisis, txt_target, grupos_target = [], [], [], []
+        if not df_target.empty:
+            with st.status("Paso 2b · Extracción de menciones UNAL y agrupación", expanded=True) as s:
+                extractos_target = [extraer_texto_unal(resumenes_target[i]) for i in range(len(pos_target))]
+                df.loc[is_target, "texto"] = extractos_target
+                resumenes_analisis = [
+                    extractos_target[i] if extractos_target[i] else resumenes_target[i]
+                    for i in range(len(pos_target))
+                ]
+                txt_target = [
+                    texto_para_embedding(titulos_target[i], resumenes_analisis[i])
+                    for i in range(len(pos_target))
+                ]
+                grupos_target = agrupar_noticias_similares(titulos_target, resumenes_target, resumenes_analisis)
+                n_con_extracto = sum(1 for e in extractos_target if e)
+                n_grupos = len(set(grupos_target))
+                s.update(
+                    label=f"✓ Paso 2b · {n_con_extracto}/{len(pos_target)} con extracto UNAL · {n_grupos} grupos",
+                    state="complete",
+                )
 
         # Solo se omite la API si se usan PKL para tono y tema
         necesita_api = not df_target.empty and not ("Solo Modelos PKL" in mode and tpkl and epkl)
@@ -1138,12 +1179,14 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
             with st.status("Paso 3 · Tono (Universidad Nacional)", expanded=True) as s:
                 pb = st.progress(0)
                 if "PKL" in mode and tpkl:
-                    res = analizar_tono_con_pkl(txt_target, tpkl)
+                    res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
                     if res is None: st.stop()
                     tonos = aplicar_voceros([r["tono"] for r in res], titulos_target, resumenes_target, voceros)
+                    tonos = unificar_por_grupo(tonos, grupos_target)
                 elif clf is not None and mode != "Solo Modelos PKL":
                     tonos = await correr_ia(clf, clf.clasificar_tonos(
-                        titulos_target, resumenes_target, _progreso(pb, "Evaluando tono")))
+                        titulos_target, resumenes_analisis, _progreso(pb, "Evaluando tono")))
+                    tonos = unificar_por_grupo(tonos, grupos_target)
                 else:
                     tonos = ["N/A"] * len(df_target)
                 df.loc[is_target, km["tonoiai"]] = tonos
@@ -1155,15 +1198,16 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                 pb = st.progress(0)
                 temas = None
                 if "PKL" in mode and epkl:
-                    temas = clasificar_temas_con_pkl(txt_target, epkl)
+                    temas = clasificar_temas_con_pkl(txt_target, epkl, grupos=grupos_target)
                 if not temas and clf is not None:
                     temas = await correr_ia(clf, clf.clasificar_temas(
-                        titulos_target, resumenes_target, _progreso(pb, "Clasificando tema")))
+                        titulos_target, resumenes_analisis, _progreso(pb, "Clasificando tema")))
                 if not temas:
                     temas = [None] * len(pos_target)
                 # Garantía final: todo tema pertenece a la taxonomía (nunca "Sin clasificar")
-                temas = [asegurar_tema(temas[i], titulos_target[i], resumenes_target[i])
+                temas = [asegurar_tema(temas[i], titulos_target[i], resumenes_analisis[i])
                          for i in range(len(pos_target))]
+                temas = unificar_por_grupo(temas, grupos_target)
                 st.info(f"Temas: **{len(set(temas))}** categorías distintas utilizadas de {len(NOMBRES_TEMAS)} disponibles")
                 df.loc[is_target, km["tema"]] = temas
                 s.update(label="✓ Paso 4 · Temas clasificados", state="complete")
