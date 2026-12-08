@@ -37,6 +37,7 @@ from textos import (
     unificar_por_grupo,
 )
 from clasificador_local import ClasificadorLocal, OLLAMA_URL_DEFECTO
+from palabras_clave import refinar_tono_por_palabras_clave
 
 # ======================================
 # Configuración general
@@ -1043,7 +1044,7 @@ def generate_output_excel(rows, km):
 # ======================================
 # Proceso principal
 # ======================================
-async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None):
+async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None, extra_pos=None, extra_neg=None):
     voceros = list(VOCEROS_POSITIVOS_DEFECTO) if voceros is None else voceros
     if "PKL" in mode:   # si no se subió un .pkl, se usan los del repositorio (carpeta modelos/)
         tpkl = tpkl or pkl_repo("tono")
@@ -1191,7 +1192,14 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                     res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
                     if res is None:
                         st.stop()
-                    tonos = aplicar_voceros([r["tono"] for r in res], titulos_target, resumenes_target, voceros)
+                    tonos_base = [
+                        refinar_tono_por_palabras_clave(
+                            r["tono"], titulos_target[i], extractos_target[i], resumenes_target[i],
+                            extra_pos=extra_pos, extra_neg=extra_neg,
+                        )
+                        for i, r in enumerate(res)
+                    ]
+                    tonos = aplicar_voceros(tonos_base, titulos_target, resumenes_target, voceros)
                     tonos = unificar_por_grupo(tonos, grupos_target)
                 elif clf is not None and mode != "Solo Modelos PKL":
                     tonos = await correr_ia(clf, clf.clasificar_tonos(titulos_target, resumenes_analisis))
@@ -1298,8 +1306,17 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="Solo Modelos P
             with st.status("Tono (PKL)", expanded=True) as s:
                 if tpkl:
                     res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
-                    tonos = aplicar_voceros([r["tono"] for r in res], titulos_list, resumenes_list, voceros) if res else ["N/A"] * len(pos_target)
-                    tonos = unificar_por_grupo(tonos, grupos_target)
+                    if res:
+                        tonos_base = [
+                            refinar_tono_por_palabras_clave(
+                                r["tono"], titulos_list[i], extractos_list[i], resumenes_list[i]
+                            )
+                            for i, r in enumerate(res)
+                        ]
+                        tonos = aplicar_voceros(tonos_base, titulos_list, resumenes_list, voceros)
+                        tonos = unificar_por_grupo(tonos, grupos_target)
+                    else:
+                        tonos = ["N/A"] * len(pos_target)
                 else:
                     tonos = ["N/A"] * len(pos_target)
                 df.loc[is_target.values, 'Tono IA'] = tonos
@@ -1444,12 +1461,22 @@ def main():
                     else:
                         st.warning(f"Falta modelos/modelo_{campo}.pkl en el repositorio.")
 
-                with st.expander("⚙️ Marca, alias y voceros", expanded=False):
+                with st.expander("⚙️ Marca, alias, voceros y palabras clave", expanded=False):
                     bn  = st.text_input("Marca principal", value="Universidad Nacional", key="bn")
                     bat = st.text_input("Alias (separados por ;)", value="Universidad Nacional de Colombia; UNAL", key="ba")
                     vt  = st.text_input(
                         "Voceros con tono positivo (;)", value=VOCEROS_DEFECTO_TXT, key="voceros",
                         help="Las noticias donde intervienen estos voceros se marcan siempre como Positivo",
+                    )
+                    kw_pos = st.text_input(
+                        "Palabras clave positivas extra (;)", value="", key="kw_pos",
+                        placeholder="ej. beca; concierto; galardón",
+                        help="Pasan noticias de Neutro a Positivo cuando aparecen en el texto o cerca de UNAL",
+                    )
+                    kw_neg = st.text_input(
+                        "Palabras clave negativas extra (;)", value="", key="kw_neg",
+                        placeholder="ej. acusación; ataque; negligencia",
+                        help="Pasan noticias de Neutro/Positivo a Negativo cuando aparecen en el texto o cerca de UNAL",
                     )
 
             if iniciar:
@@ -1457,9 +1484,11 @@ def main():
                     st.error("Sube el archivo .xlsx e indica la marca principal.")
                 else:
                     al = [a.strip() for a in bat.split(";") if a.strip()]
+                    ep = [k.strip() for k in kw_pos.split(";") if k.strip()]
+                    en = [k.strip() for k in kw_neg.split(";") if k.strip()]
                     cur_mode = st.session_state.get("mode", "Solo Modelos PKL")
                     asyncio.run(run_full_process_async(
-                        f1, bn, al, None, None, cur_mode, leer_voceros(vt)))
+                        f1, bn, al, None, None, cur_mode, leer_voceros(vt), extra_pos=ep, extra_neg=en))
                     st.rerun()
         else:
             total = st.session_state.total_rows
