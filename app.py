@@ -1053,7 +1053,29 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
     clf = None
     costo_ia = 0.0
 
-    with st.status("Paso 1 · Carga de Configuración y Dossier", expanded=True) as s:
+    pasos_estado = [
+        ("1. Carga, normalización y duplicados", "⏳"),
+        ("2. Extracción de menciones UNAL (texto) y agrupación", "⏸️"),
+        ("3. Clasificación de Tono", "⏸️"),
+        ("4. Clasificación de Tema (23 categorías)", "⏸️"),
+        ("5. Generación del informe Excel", "⏸️"),
+    ]
+    with st.status("Procesando dossier...", expanded=True) as status_box:
+        barra = st.progress(0)
+        panel = st.empty()
+
+        def _render_pasos(idx_actual=None, detalle=None, progreso=None):
+            if idx_actual is not None and detalle is not None:
+                titulo_base = pasos_estado[idx_actual][0].split(" · ")[0]
+                pasos_estado[idx_actual] = (f"{titulo_base} · {detalle}" if detalle else titulo_base, "✅")
+            if idx_actual is not None and idx_actual + 1 < len(pasos_estado):
+                nxt_title, _ = pasos_estado[idx_actual + 1]
+                pasos_estado[idx_actual + 1] = (nxt_title, "⏳")
+            panel.markdown("\n".join(f"{ico} **{txt}**" if ico == "⏳" else f"{ico} {txt}" for txt, ico in pasos_estado))
+            if progreso is not None:
+                barra.progress(progreso)
+
+        _render_pasos(progreso=5)
         config_path = load_local_config()
         if not config_path:
             st.error("❌ No se encontró el archivo 'Configuracion.xlsx' en el repositorio.")
@@ -1101,7 +1123,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
             "audiencia": "Audiencia",
             "tono": "Tono",
             "tonoiai": "Tono IA",
-            "tema": "Tema IA",          # ahora es "Tema IA"
+            "tema": "Tema IA",
             "link_nota": "Link Nota",
             "resumen": "Resumen - Aclaracion",
             "link_streaming": "Link (Streaming - Imagen)",
@@ -1115,39 +1137,33 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                 row["Tono IA"] = "Duplicada"
                 row["Tema IA"] = "-"
 
-        s.update(label="✓ Paso 1 completado", state="complete")
+        gc.collect()
+        ta = [r for r in rows if not r.get("is_duplicate")]
+        _render_pasos(0, f"{len(ta)} únicas · {len(rows) - len(ta)} duplicados", 25)
 
-    with st.status("Paso 2 · Normalización", expanded=True) as s:
-        s.update(label="✓ Paso 2 · Mapeos y normalizaciones aplicados", state="complete")
+        if ta:
+            df = pd.DataFrame(ta)
 
-    gc.collect()
-    ta = [r for r in rows if not r.get("is_duplicate")]
+            # Valores por defecto: lo que no se procese queda VISIBLE como "Sin clasificar"
+            df[km["tonoiai"]] = SIN_CLASIFICAR
+            df[km["tema"]] = SIN_CLASIFICAR
+            df["texto"] = ""
 
-    if ta:
-        df = pd.DataFrame(ta)
+            # Solo UNAL (acepta ambas variaciones de la marca)
+            is_target = df[km["menciones"]].astype(str).str.strip().isin([
+                "Universidad Nacional de Colombia - General",
+                "Universidad Nacional de Colombia"
+            ])
+            df_target = df[is_target].copy()
 
-        # Valores por defecto: lo que no se procese queda VISIBLE como "Sin clasificar"
-        df[km["tonoiai"]] = SIN_CLASIFICAR
-        df[km["tema"]] = SIN_CLASIFICAR
-        df["texto"] = ""
+            titulos_all   = df[km["titulo"]].fillna("").astype(str).tolist()
+            resumenes_all = df[km["resumen"]].fillna("").astype(str).tolist()
+            pos_target = [i for i, v in enumerate(is_target.tolist()) if v]
+            titulos_target   = [titulos_all[i] for i in pos_target]
+            resumenes_target = [resumenes_all[i] for i in pos_target]
 
-        # Solo UNAL (acepta ambas variaciones de la marca)
-        is_target = df[km["menciones"]].astype(str).str.strip().isin([
-            "Universidad Nacional de Colombia - General",
-            "Universidad Nacional de Colombia"
-        ])
-        df_target = df[is_target].copy()
-
-        # Tono y tema con IA solo para Universidad Nacional (la hoja "Otros" no exporta tema).
-        titulos_all   = df[km["titulo"]].fillna("").astype(str).tolist()
-        resumenes_all = df[km["resumen"]].fillna("").astype(str).tolist()
-        pos_target = [i for i, v in enumerate(is_target.tolist()) if v]
-        titulos_target   = [titulos_all[i] for i in pos_target]
-        resumenes_target = [resumenes_all[i] for i in pos_target]
-
-        extractos_target, resumenes_analisis, txt_target, grupos_target = [], [], [], []
-        if not df_target.empty:
-            with st.status("Paso 2b · Extracción de menciones UNAL y agrupación", expanded=True) as s:
+            extractos_target, resumenes_analisis, txt_target, grupos_target = [], [], [], []
+            if not df_target.empty:
                 extractos_target = [extraer_texto_unal(resumenes_target[i]) for i in range(len(pos_target))]
                 df.loc[is_target, "texto"] = extractos_target
                 resumenes_analisis = [
@@ -1160,76 +1176,71 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                 ]
                 grupos_target = agrupar_noticias_similares(titulos_target, resumenes_target, resumenes_analisis)
                 n_con_extracto = sum(1 for e in extractos_target if e)
-                n_grupos = len(set(grupos_target))
-                s.update(
-                    label=f"✓ Paso 2b · {n_con_extracto}/{len(pos_target)} con extracto UNAL · {n_grupos} grupos",
-                    state="complete",
-                )
+                _render_pasos(1, f"{n_con_extracto}/{len(pos_target)} con extracto · {len(set(grupos_target))} grupos", 45)
+            else:
+                _render_pasos(1, "sin noticias UNAL para extraer", 45)
 
-        # Solo se omite la API si se usan PKL para tono y tema
-        necesita_api = not df_target.empty and not ("Solo Modelos PKL" in mode and tpkl and epkl)
-        if necesita_api:
-            clf = crear_clasificador(bn, ba, voceros, mode)
-            with st.status("Verificando modelo de IA...", expanded=True) as s:
-                modelo = await correr_ia(clf, clf.verificar())
-                s.update(label=f"✓ Modelo de IA en uso: {modelo}", state="complete")
+            necesita_api = not df_target.empty and not ("Solo Modelos PKL" in mode and tpkl and epkl)
+            if necesita_api:
+                clf = crear_clasificador(bn, ba, voceros, mode)
+                await correr_ia(clf, clf.verificar())
 
-        # ── PASO 3: TONO ─────────────────────────────────────────────────────
-        if not df_target.empty:
-            with st.status("Paso 3 · Tono (Universidad Nacional)", expanded=True) as s:
-                pb = st.progress(0)
+            # ── PASO 3: TONO ──────────────────────────────────────────────────
+            if not df_target.empty:
                 if "PKL" in mode and tpkl:
                     res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
-                    if res is None: st.stop()
+                    if res is None:
+                        st.stop()
                     tonos = aplicar_voceros([r["tono"] for r in res], titulos_target, resumenes_target, voceros)
                     tonos = unificar_por_grupo(tonos, grupos_target)
                 elif clf is not None and mode != "Solo Modelos PKL":
-                    tonos = await correr_ia(clf, clf.clasificar_tonos(
-                        titulos_target, resumenes_analisis, _progreso(pb, "Evaluando tono")))
+                    tonos = await correr_ia(clf, clf.clasificar_tonos(titulos_target, resumenes_analisis))
                     tonos = unificar_por_grupo(tonos, grupos_target)
                 else:
                     tonos = ["N/A"] * len(df_target)
                 df.loc[is_target, km["tonoiai"]] = tonos
-                s.update(label="✓ Paso 3 · Tono completado", state="complete")
+                _render_pasos(2, f"{len(df_target)} noticias clasificadas", 68)
+            else:
+                _render_pasos(2, "sin noticias UNAL", 68)
 
-        # ── PASO 4: TEMA (taxonomía fija) ─────────────────────────────────────
-        if not df_target.empty:
-            with st.status("Paso 4 · Clasificación de Tema (Universidad Nacional)", expanded=True) as s:
-                pb = st.progress(0)
+            # ── PASO 4: TEMA (taxonomía fija) ─────────────────────────────────
+            if not df_target.empty:
                 temas = None
                 if "PKL" in mode and epkl:
                     temas = clasificar_temas_con_pkl(txt_target, epkl, grupos=grupos_target)
                 if not temas and clf is not None:
-                    temas = await correr_ia(clf, clf.clasificar_temas(
-                        titulos_target, resumenes_analisis, _progreso(pb, "Clasificando tema")))
+                    temas = await correr_ia(clf, clf.clasificar_temas(titulos_target, resumenes_analisis))
                 if not temas:
                     temas = [None] * len(pos_target)
-                # Garantía final: todo tema pertenece a la taxonomía (nunca "Sin clasificar")
                 temas = [asegurar_tema(temas[i], titulos_target[i], resumenes_analisis[i])
                          for i in range(len(pos_target))]
                 temas = unificar_por_grupo(temas, grupos_target)
-                st.info(f"Temas: **{len(set(temas))}** categorías distintas utilizadas de {len(NOMBRES_TEMAS)} disponibles")
                 df.loc[is_target, km["tema"]] = temas
-                s.update(label="✓ Paso 4 · Temas clasificados", state="complete")
-        # Notas de otras marcas: tema por palabras clave (sin costo; no se exporta en "Otros").
-        df[km["tema"]] = [asegurar_tema(t, titulos_all[i], resumenes_all[i])
-                          for i, t in enumerate(df[km["tema"]].tolist())]
+                _render_pasos(3, f"{len(set(temas))} de {len(NOMBRES_TEMAS)} categorías usadas", 88)
+            else:
+                _render_pasos(3, "sin noticias UNAL", 88)
 
-        if clf is not None:
-            await clf.cerrar()
-            reportar_errores_ia(clf)
-            costo_ia = costo_total_ia(clf)
+            df[km["tema"]] = [asegurar_tema(t, titulos_all[i], resumenes_all[i])
+                              for i, t in enumerate(df[km["tema"]].tolist())]
 
-        rm2 = df.set_index("expanded_index").to_dict("index")
-        for idx, row in enumerate(rows):
-            if not row.get("is_duplicate"):
-                row.update(rm2.get(row["expanded_index"], {}))
+            if clf is not None:
+                await clf.cerrar()
+                reportar_errores_ia(clf)
+                costo_ia = costo_total_ia(clf)
 
-    gc.collect()
-    info_modelo = f"Modelo: {clf.modelo_activo}" if (clf and clf.modelo_activo) else "Modelo: PKL (sin API)"
+            rm2 = df.set_index("expanded_index").to_dict("index")
+            for idx, row in enumerate(rows):
+                if not row.get("is_duplicate"):
+                    row.update(rm2.get(row["expanded_index"], {}))
+        else:
+            _render_pasos(1, "sin filas únicas", 45)
+            _render_pasos(2, "omitido", 68)
+            _render_pasos(3, "omitido", 88)
 
-    with st.status("Paso 5 · Generando informe", expanded=True) as s:
-        st.session_state["output_data"]     = generate_output_excel(rows, km)
+        gc.collect()
+        info_modelo = f"Modelo: {clf.modelo_activo}" if (clf and clf.modelo_activo) else "Modelo: PKL (sin API)"
+
+        st.session_state["output_data"] = generate_output_excel(rows, km)
         st.session_state["output_filename"] = (
             f"Informe_IA_{bn.replace(' ', '_')}_{datetime.datetime.now().strftime('%Y%m%d_%H%M')}.xlsx"
         )
@@ -1241,7 +1252,8 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
             "process_cost": f"${costo_ia:.4f} USD",
             "cache_stats": info_modelo
         })
-        s.update(label=f"✓ Completado · {info_modelo}", state="complete")
+        _render_pasos(4, f"listo en {time.time() - t0:.0f}s", 100)
+        status_box.update(label=f"✅ Completado · {info_modelo}", state="complete", expanded=False)
 
 
 async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="Solo Modelos PKL"):
@@ -1396,79 +1408,59 @@ def main():
 
     with tab1:
         if not st.session_state.get("processing_complete", False):
-            st.markdown('<div class="sec-label">Configuración</div>', unsafe_allow_html=True)
-            cl, cr = st.columns([3, 2])
-            with cl:
-                bn  = st.text_input("Marca principal", value="Universidad Nacional", key="bn")
-                bat = st.text_input("Alias (separados por ;)", value="Universidad Nacional de Colombia; UNAL", key="ba")
-                vt  = st.text_input(
-                    "Voceros con tono positivo (separados por ;)", value=VOCEROS_DEFECTO_TXT, key="voceros",
-                    help="Las noticias donde intervienen estos voceros se marcan siempre como Positivo",
-                )
-            with cr:
+            col_in, col_cfg = st.columns([3, 2], gap="large")
+            with col_in:
+                with st.form("main_form"):
+                    st.markdown('<div class="sec-label">Dossier de noticias (.xlsx)</div>', unsafe_allow_html=True)
+                    f1 = st.file_uploader(
+                        "Sube el archivo .xlsx a analizar",
+                        type=["xlsx"],
+                        key="f1",
+                        help="Debe incluir Título, Resumen - Aclaracion y Menciones - Empresa.",
+                    )
+                    iniciar = st.form_submit_button("▶ Iniciar análisis", use_container_width=True, type="primary")
+
+                with st.expander("📋 Ver las 23 categorías de tema", expanded=False):
+                    generales = list(TAXONOMIA_TEMAS.items())[:18]
+                    especificas = list(TAXONOMIA_TEMAS.items())[18:]
+                    st.markdown("**18 categorías generales:**")
+                    for nombre, desc in generales:
+                        st.markdown(f"• **{nombre}**: {desc}")
+                    st.markdown("**5 categorías específicas:**")
+                    for nombre, desc in especificas:
+                        st.markdown(f"• **{nombre}**: {desc}")
+
+            with col_cfg:
+                st.markdown('<div class="sec-label">Modelos activos</div>', unsafe_allow_html=True)
                 mode = st.radio(
                     "Modo de análisis",
                     MODOS, index=0, key="mode",
-                    help="Clasificación automática con los modelos PKL del repositorio (sin API key).",
+                    label_visibility="collapsed",
                 )
-
-            if "PKL" in mode:
-                st.markdown('<div class="sec-label">Modelos PKL</div>', unsafe_allow_html=True)
                 for campo in ("tono", "tema"):
                     ruta = pkl_repo(campo)
                     if ruta:
-                        st.caption(f"✅ Del repositorio: {info_pkl_repo(ruta, os.path.getmtime(ruta))}")
+                        st.caption(f"✅ {info_pkl_repo(ruta, os.path.getmtime(ruta))}")
                     else:
                         st.warning(f"Falta modelos/modelo_{campo}.pkl en el repositorio.")
 
-            # Mostrar taxonomía disponible
-            with st.expander("📋 Ver las 23 categorías de tema disponibles", expanded=False):
-                st.markdown('<div class="taxonomy-info">', unsafe_allow_html=True)
-                generales = list(TAXONOMIA_TEMAS.items())[:18]
-                especificas = list(TAXONOMIA_TEMAS.items())[18:]
-                st.markdown("**18 categorías generales:**")
-                for nombre, desc in generales:
-                    st.markdown(f"• **{nombre}**: {desc}")
-                st.markdown("**5 categorías específicas:**")
-                for nombre, desc in especificas:
-                    st.markdown(f"• **{nombre}**: {desc}")
-                st.markdown('</div>', unsafe_allow_html=True)
+                with st.expander("⚙️ Marca, alias y voceros", expanded=False):
+                    bn  = st.text_input("Marca principal", value="Universidad Nacional", key="bn")
+                    bat = st.text_input("Alias (separados por ;)", value="Universidad Nacional de Colombia; UNAL", key="ba")
+                    vt  = st.text_input(
+                        "Voceros con tono positivo (;)", value=VOCEROS_DEFECTO_TXT, key="voceros",
+                        help="Las noticias donde intervienen estos voceros se marcan siempre como Positivo",
+                    )
 
-            with st.form("main_form"):
-                st.markdown('<div class="sec-label">Archivo de entrada</div>', unsafe_allow_html=True)
-                st.markdown("""
-                <div class="upload-zone" style="grid-template-columns:1fr">
-                    <div class="upload-zone-card">
-                        <div class="upload-zone-icon uz-dossier">📋</div>
-                        <div class="upload-zone-text">
-                            <div class="upload-zone-title">Dossier</div>
-                            <div class="upload-zone-desc">Sube las noticias en formato .xlsx a analizar</div>
-                        </div>
-                    </div>
-                </div>""", unsafe_allow_html=True)
-                f1 = st.file_uploader("Dossier", type=["xlsx"], label_visibility="collapsed", key="f1")
-
-                st.markdown(
-                    '<div class="taxonomy-info">'
-                    '<b>Taxonomía fija</b> · 18 categorías generales + 5 específicas = <b>23 temas</b> · '
-                    'Análisis de Tono y Tema con IA para <b>Universidad Nacional de Colombia</b> (General o estándar) · '
-                    'Ninguna nota queda sin tema · '
-                    'El resumen completo (Resumen - Aclaracion) es la fuente principal de clasificación'
-                    '</div>',
-                    unsafe_allow_html=True
-                )
-
-                if st.form_submit_button("▶ Iniciar análisis", use_container_width=True, type="primary"):
-                    if not all([f1, bn.strip()]):
-                        st.error("Completa todos los campos.")
-                    else:
-                        al = [a.strip() for a in bat.split(";") if a.strip()]
-                        cur_mode = st.session_state.get("mode", "API de OpenAI")
-                        cur_tpkl = st.session_state.get("tpkl")
-                        cur_epkl = st.session_state.get("epkl")
-                        asyncio.run(run_full_process_async(
-                            f1, bn, al, cur_tpkl, cur_epkl, cur_mode, leer_voceros(vt)))
-                        st.rerun()
+            if iniciar:
+                if not all([f1, bn.strip()]):
+                    st.error("Sube el archivo .xlsx e indica la marca principal.")
+                else:
+                    al = [a.strip() for a in bat.split(";") if a.strip()]
+                    cur_mode = st.session_state.get("mode", "Solo Modelos PKL")
+                    asyncio.run(run_full_process_async(
+                        f1, bn, al, None, None, cur_mode, leer_voceros(vt)))
+                    st.rerun()
         else:
             total = st.session_state.total_rows
             uniq  = st.session_state.unique_rows
