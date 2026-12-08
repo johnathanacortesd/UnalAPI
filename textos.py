@@ -91,56 +91,138 @@ def _norm_agrupacion(texto) -> str:
     return re.sub(r"\s+", " ", t).strip()
 
 
+class _UnionFind:
+    def __init__(self, n):
+        self.padre = list(range(n))
+
+    def buscar(self, x):
+        while self.padre[x] != x:
+            self.padre[x] = self.padre[self.padre[x]]
+            x = self.padre[x]
+        return x
+
+    def unir(self, a, b):
+        ra, rb = self.buscar(a), self.buscar(b)
+        if ra != rb:
+            self.padre[max(ra, rb)] = min(ra, rb)
+
+
+# Umbrales por campo. "fuerte" = es la misma noticia (se une de forma transitiva);
+# "similar" = noticias parecidas (se unen si al menos la mitad de los pares son similares).
+_CAMPOS_AGRUPACION = {
+    "titulo":  dict(min_len=20, min_prefijo=None, sim=0.82, fuerte=0.93),
+    "resumen": dict(min_len=40, min_prefijo=80,   sim=0.75, fuerte=0.90),
+    "texto":   dict(min_len=40, min_prefijo=80,   sim=0.80, fuerte=0.93),
+}
+
+
 def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
     """
-    Agrupa noticias iguales o muy similares (mismo/similar Título, Resumen - Aclaracion o texto)
-    con enlace completo (complete linkage) para garantizar que todas las noticias del grupo
-    sean equivalentes sin mezclar noticias distintas.
+    Agrupa noticias iguales o similares por Título, Resumen - Aclaracion o texto (extracto UNAL)
+    para que todo el grupo reciba el mismo tono y el mismo tema.
+
+    Dos niveles de enlace:
+      * Fuerte (misma noticia): texto normalizado idéntico, un resumen que es el inicio de otro
+        (resumen truncado en otro medio) o similitud muy alta. Se une de forma transitiva
+        (si A=B y B=C, entonces A, B y C van juntas aunque A y C se parezcan menos).
+      * Similar: similitud alta de título o resumen. Los grupos fuertes se fusionan con enlace
+        promedio: solo si al menos la mitad de los pares entre ellos son similares, para no
+        encadenar noticias distintas.
     """
     n = len(resumenes)
     if n <= 1:
         return list(range(n))
 
+    import bisect
     import numpy as np
-    from sklearn.cluster import AgglomerativeClustering
+    from scipy import sparse
     from sklearn.feature_extraction.text import TfidfVectorizer
 
-    enlace = np.zeros((n, n), dtype=bool)
+    uf = _UnionFind(n)
+    filas, cols = [], []
 
-    def _enlazar_campo(valores, min_len_exacto: int, min_len_sim: int, umbral_sim: float):
+    def _enlazar_campo(valores, min_len, min_prefijo, sim, fuerte):
         norms = [_norm_agrupacion(v) for v in valores]
+
+        # 1) Idénticos → misma noticia
         vistos = {}
         for idx, val in enumerate(norms):
-            if len(val) >= min_len_exacto:
+            if len(val) >= min_len:
                 if val in vistos:
-                    enlace[vistos[val], idx] = True
-                    enlace[idx, vistos[val]] = True
+                    uf.unir(vistos[val], idx)
                 else:
                     vistos[val] = idx
 
-        activos = [idx for idx, val in enumerate(norms) if len(val) >= min_len_sim]
+        # 2) Un texto es el inicio de otro (resumen recortado) → misma noticia
+        if min_prefijo:
+            orden = sorted((v, i) for i, v in enumerate(norms) if len(v) >= min_prefijo)
+            claves = [v for v, _ in orden]
+            for v, i in orden:
+                pos = bisect.bisect_right(claves, v)
+                while pos < len(claves) and claves[pos].startswith(v):
+                    uf.unir(i, orden[pos][1])
+                    pos += 1
+
+        # 3) Similitud de caracteres (tolera tildes, erratas, palabras cambiadas)
+        activos = [idx for idx, val in enumerate(norms) if len(val) >= min_len]
         if len(activos) >= 2:
             sub = [norms[idx] for idx in activos]
             mat = TfidfVectorizer(
                 analyzer="char_wb", ngram_range=(3, 5), min_df=1, dtype=np.float32
             ).fit_transform(sub)
-            sim = (mat @ mat.T).toarray()
-            pares = np.argwhere(sim >= umbral_sim)
+            sims = (mat @ mat.T).tocoo()
             idx_arr = np.array(activos)
-            a = idx_arr[pares[:, 0]]
-            b = idx_arr[pares[:, 1]]
-            enlace[a, b] = True
+            mask = (sims.data >= sim) & (sims.row != sims.col)
+            a, b, s = idx_arr[sims.row[mask]], idx_arr[sims.col[mask]], sims.data[mask]
+            filas.extend(a.tolist())
+            cols.extend(b.tolist())
+            for x, y in zip(a[s >= fuerte].tolist(), b[s >= fuerte].tolist()):
+                uf.unir(x, y)
 
-    _enlazar_campo(titulos, min_len_exacto=20, min_len_sim=20, umbral_sim=0.86)
-    _enlazar_campo(resumenes, min_len_exacto=30, min_len_sim=40, umbral_sim=0.78)
-    _enlazar_campo(textos, min_len_exacto=30, min_len_sim=40, umbral_sim=0.82)
+    titulos_limpios = [normalize_title_for_comparison(t) if isinstance(t, str) else t for t in titulos]
+    _enlazar_campo(titulos_limpios, **_CAMPOS_AGRUPACION["titulo"])
+    _enlazar_campo(resumenes, **_CAMPOS_AGRUPACION["resumen"])
+    _enlazar_campo(textos, **_CAMPOS_AGRUPACION["texto"])
 
-    np.fill_diagonal(enlace, True)
-    dist = np.where(enlace, 0.0, 1.0).astype(np.float32)
-    grupos = AgglomerativeClustering(
-        n_clusters=None, metric="precomputed", linkage="complete", distance_threshold=0.5
+    # Componentes fuertes
+    raices = [uf.buscar(i) for i in range(n)]
+    ids = {r: k for k, r in enumerate(dict.fromkeys(raices))}
+    comp = np.array([ids[r] for r in raices])
+    k = len(ids)
+    if k <= 1 or not filas:
+        return [int(c) for c in comp]
+
+    # Fusión de componentes por enlace promedio sobre los pares "similares"
+    enlace = sparse.coo_matrix((np.ones(len(filas), dtype=np.float32), (filas, cols)), shape=(n, n)).tocsr()
+    enlace.data[:] = 1.0
+    enlace = enlace.maximum(enlace.T)
+    M = sparse.csr_matrix((np.ones(n, dtype=np.float32), (np.arange(n), comp)), shape=(n, k))
+    cruzados = (M.T @ enlace @ M).toarray()
+    tam = np.bincount(comp, minlength=k).astype(np.float32)
+
+    # Solo vale la pena revisar componentes que tienen algún enlace con otro
+    candidatos = np.where((cruzados - np.diag(np.diag(cruzados))).sum(axis=1) > 0)[0]
+    if len(candidatos) < 2:
+        return [int(c) for c in comp]
+
+    from sklearn.cluster import AgglomerativeClustering
+    sub_cruz = cruzados[np.ix_(candidatos, candidatos)]
+    sub_tam = tam[candidatos]
+    pesos = np.outer(sub_tam, sub_tam)
+    dist = 1.0 - sub_cruz / pesos
+    np.fill_diagonal(dist, 0.0)
+    dist = np.clip(dist, 0.0, 1.0)
+    etiquetas = AgglomerativeClustering(
+        n_clusters=None, metric="precomputed", linkage="average", distance_threshold=0.5
     ).fit_predict(dist)
-    return [int(g) for g in grupos]
+
+    final = {c: c for c in range(k)}
+    representante = {}
+    for c, e in zip(candidatos.tolist(), etiquetas.tolist()):
+        representante.setdefault(e, c)
+        final[c] = representante[e]
+    remap = {v: j for j, v in enumerate(dict.fromkeys(final[c] for c in comp.tolist()))}
+    return [remap[final[c]] for c in comp.tolist()]
 
 
 def unificar_por_grupo(valores, grupos, scores=None, clases=None) -> list:
