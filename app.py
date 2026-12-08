@@ -1044,7 +1044,7 @@ def generate_output_excel(rows, km):
 # ======================================
 # Proceso principal
 # ======================================
-async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None, extra_pos=None, extra_neg=None):
+async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None, extra_pos=None):
     voceros = list(VOCEROS_POSITIVOS_DEFECTO) if voceros is None else voceros
     if "PKL" in mode:   # si no se subió un .pkl, se usan los del repositorio (carpeta modelos/)
         tpkl = tpkl or pkl_repo("tono")
@@ -1195,7 +1195,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                     tonos_base = [
                         refinar_tono_por_palabras_clave(
                             r["tono"], titulos_target[i], extractos_target[i], resumenes_target[i],
-                            extra_pos=extra_pos, extra_neg=extra_neg,
+                            extra_pos=extra_pos,
                         )
                         for i, r in enumerate(res)
                     ]
@@ -1470,13 +1470,8 @@ def main():
                     )
                     kw_pos = st.text_input(
                         "Palabras clave positivas extra (;)", value="", key="kw_pos",
-                        placeholder="ej. beca; concierto; galardón",
-                        help="Pasan noticias de Neutro a Positivo cuando aparecen en el texto o cerca de UNAL",
-                    )
-                    kw_neg = st.text_input(
-                        "Palabras clave negativas extra (;)", value="", key="kw_neg",
-                        placeholder="ej. acusación; ataque; negligencia",
-                        help="Pasan noticias de Neutro/Positivo a Negativo cuando aparecen en el texto o cerca de UNAL",
+                        placeholder="ej. beca; concierto; galardón; resaltó",
+                        help="Pasan noticias de Neutro a Positivo cuando exaltan la marca, alias o voceros",
                     )
 
             if iniciar:
@@ -1485,10 +1480,9 @@ def main():
                 else:
                     al = [a.strip() for a in bat.split(";") if a.strip()]
                     ep = [k.strip() for k in kw_pos.split(";") if k.strip()]
-                    en = [k.strip() for k in kw_neg.split(";") if k.strip()]
                     cur_mode = st.session_state.get("mode", "Solo Modelos PKL")
                     asyncio.run(run_full_process_async(
-                        f1, bn, al, None, None, cur_mode, leer_voceros(vt), extra_pos=ep, extra_neg=en))
+                        f1, bn, al, None, None, cur_mode, leer_voceros(vt), extra_pos=ep))
                     st.rerun()
         else:
             total = st.session_state.total_rows
