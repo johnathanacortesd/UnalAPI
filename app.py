@@ -1363,10 +1363,9 @@ def main():
                     help="Las noticias donde intervienen estos voceros se marcan siempre como Positivo",
                 )
             with cr:
-                hay_pkl_repo = bool(pkl_repo("tono") and pkl_repo("tema"))
                 mode = st.radio(
                     "Modo de análisis",
-                    MODOS, index=MODOS.index("Solo Modelos PKL") if hay_pkl_repo else 0, key="mode",
+                    MODOS, index=MODOS.index("Solo Modelos PKL"), key="mode",
                     help=("PKL: modelos entrenados en Colab (colab/entrenar_tono_tema.ipynb), sin API key. "
                           "Local gratis (Ollama): LLM abierto en tu equipo. "
                           "Palabras clave: reglas, sin IA ni descargas."),
