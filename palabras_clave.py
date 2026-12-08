@@ -230,27 +230,37 @@ def tema_por_palabras_clave(titulo: str, resumen: str, umbral: float = UMBRAL_TE
 LEXICO_TONO_POSITIVO: List[Tuple[str, float]] = [
     (r"\bpremi\w*|\bgalardon\w*|\bdistinci\w*|\breconocimiento\w*|\bhomenaje\w*", 3),
     (r"\bprimer (lugar|puesto)|\bmejor(es)? universidad\w*|\blider\w*|\bencabeza\w*|\btop \d+", 3),
-    (r"\bsube\w*|\bescala\w*|\bavanza\w*|\bascien\w*", 1), (r"\blogr\w*|\bexito\w*|\bhito\w*", 2),
-    (r"\bdesarroll\w*|\bcrea\w*|\binnova\w*|\bpatent\w*|\bhallazgo\w*|\bdescubr\w*", 1),
-    (r"\bbecas?\b|\bapoyos?\b|\bbeneficia\w*|\bgratuit\w*", 1), (r"\binaugur\w*|\bnuevo\w* (programa|sede|edificio|laboratorio)", 2),
-    (r"\balianza\w*|\bconvenio\w*|\bacuerdo\w*", 1), (r"\bacreditad\w*|\balta calidad\b", 2),
+    (r"\bsube\w*|\bescala\w*|\bavanza\w*|\bascien\w*|\bfortalece\w*|\bconsolida\w*", 1.5),
+    (r"\blogr\w*|\bexito\w*|\bhito\w*", 2),
+    (r"\bdesarroll\w*|\bcrea\w*|\binnova\w*|\bpatent\w*|\bhallazgo\w*|\bdescubr\w*", 1.5),
+    (r"\bbecas?\b|\bbecari\w*|\bapoyos?\b|\bbeneficia\w*|\bgratuit\w*|\bconvocatoria\w*", 1.5),
+    (r"\binaugur\w*|\bnuevo\w* (programa|sede|edificio|laboratorio)|\blanzamiento\b|\blanza\w*", 2),
+    (r"\balianza\w*|\bconvenio\w*|\bacuerdo\w*|\bcooperacion\b", 1.5),
+    (r"\bacreditad\w*|\balta calidad\b", 2),
     (r"\bdestac\w*|\bsobresal\w*|\breferente\b|\bpionera?\b|\borgullo\b|\baport\w*", 2),
     (r"\bgana\w*|\bobtiene\b|\bcampeon\w*|\bmedalla\w*", 2),
+    # Acciones, gestiones, eventos y participaciones
+    (r"\b(participa\w*|representa\w*|gestion\w*|impulsa\w*|promueve\w*|organiza\w*)\b", 1.5),
+    (r"\b(evento\w*|encuentro\w*|simposio\w*|festival\w*|concierto\w*|exposicion\w*|feria\w*|foro\w*|jornada\w*)\b", 1.5),
+    (r"\b(maestr[oa]\w*|egresad\w*)\b", 1.0),
 ]
 LEXICO_TONO_NEGATIVO: List[Tuple[str, float]] = [
     (r"\bdenunci\w*|\bacoso\b|\bacosador\w*|\babuso\w*|\bviolencia\w*", 3),
     (r"\bparo\b|\bbloque\w*|\btropel\w*|\bdisturbio\w*|\bencapuchad\w*|\bvandal\w*|\bexplosivo\w*|\bpapas? bomba", 3),
     (r"\birregularidad\w*|\bcorrupci\w*|\bdetrimento\b|\bsobrecosto\w*|\bpeculado\b|\bhallazgos? fiscal\w*", 4),
     (r"\b(abre|apertura de|inicia) (una )?investigaci\w*|\binvestigaci\w* (disciplinaria|penal|fiscal)|\bprocuraduria\b|\bfiscalia\b|\bcontraloria\b", 3),
-    (r"\bdeficit\b|\bdesfinancia\w*|\bcrisis\b|\bquiebra\b|\bdeuda\w*", 2),
-    (r"\bcritic\w*|\bcuestion\w*|\bpolemic\w*|\bescandalo\w*|\brechaz\w*|\bindignaci\w*", 2),
-    (r"\bmuert\w*|\bfallec\w*|\bherid\w*|\baccidente\w*|\bhurto\w*|\brobo\w*|\bagresi\w*|\bagredi\w*|\bamenaza\w*", 2),
-    (r"\bcierre\w*|\bsuspend\w*|\bcancela\w*|\bfalla\w*|\bcolaps\w*|\bdeterior\w*", 1),
+    (r"\bdeficit\b|\bdesfinancia\w*|\bcrisis\b|\bquiebra\b|\bdeuda\w*", 2.5),
+    (r"\bcritic\w*|\bacusa\w*|\batac\w*|\bataque\w*|\bsenalamiento\w*|\bcuestion\w*|\bpolemic\w*|\bescandalo\w*|\brechaz\w*|\bindignaci\w*|\breproch\w*", 2.5),
+    (r"\bmuert\w*|\bfallec\w*|\bherid\w*|\baccidente\w*|\bhurto\w*|\brobo\w*|\bagresi\w*|\bagredi\w*|\bamenaza\w*", 2.5),
+    (r"\bcierre\w*|\bsuspend\w*|\bcancela\w*|\bfalla\w*|\bcolaps\w*|\bdeterior\w*|\bincumpl\w*|\bnegligenci\w*", 2),
     (r"\b(cae|caida|baja|pierde|retrocede)\w* (en el|del|de) ranking|\bpierde\w* la acreditacion", 3),
-    (r"\bdemanda\w*|\bsancion\w*|\bmulta\w*|\bfraude\w*|\bplagio\w*", 2),
+    (r"\bdemanda\w*|\bsancion\w*|\bmulta\w*|\bfraude\w*|\bplagio\w*", 2.5),
 ]
 _RX_POS = [(re.compile(p), w) for p, w in LEXICO_TONO_POSITIVO]
 _RX_NEG = [(re.compile(p), w) for p, w in LEXICO_TONO_NEGATIVO]
+_RX_UNAL_CERCA = re.compile(
+    r"\b(?:universidad nacional|unal|u\.?\s?nacional|la nacho|la nacional|hospital universitario nacional|ciudad universitaria)\b"
+)
 UMBRAL_TONO = 3.0
 
 
@@ -264,6 +274,58 @@ def puntaje_tono(titulo: str, resumen: str) -> float:
         return sum(w * (3 * min(_contar(rx, t), 2) + 2 * min(_contar(rx, p1), 3) + min(_contar(rx, resto), 2))
                    for rx, w in rxs)
     return suma(_RX_POS) - suma(_RX_NEG)
+
+
+def _ventana_cercana_unal(texto_norm: str, radio_chars: int = 140) -> str:
+    """Extrae los fragmentos alrededor de las menciones a la UNAL para darles doble peso."""
+    partes = []
+    for m in _RX_UNAL_CERCA.finditer(texto_norm):
+        ini = max(0, m.start() - radio_chars)
+        fin = min(len(texto_norm), m.end() + radio_chars)
+        partes.append(texto_norm[ini:fin])
+    return " ".join(partes)
+
+
+def refinar_tono_por_palabras_clave(
+    tono_actual: str,
+    titulo: str,
+    texto_unal: str,
+    resumen: str = "",
+    extra_pos: Optional[Sequence[str]] = None,
+    extra_neg: Optional[Sequence[str]] = None,
+) -> str:
+    """
+    Ajusta el tono usando palabras clave cercanas a la mención UNAL en `texto`:
+    - Neutro -> Positivo cuando hay acciones, gestiones, eventos, participaciones o logros claros.
+    - Neutro / Positivo -> Negativo cuando hay críticas, acusaciones, ataques o denuncias claras.
+    """
+    t = normalizar(titulo)
+    base = normalizar(texto_unal or resumen)[:LONG_MAX_TEXTO]
+    cerca = _ventana_cercana_unal(base)
+
+    def _puntaje(rxs, extras):
+        s = 0.0
+        for rx, w in rxs:
+            s += w * (2.0 * min(_contar(rx, t), 2) + 1.5 * min(_contar(rx, cerca), 2) + 1.0 * min(_contar(rx, base), 3))
+        for kw in (extras or []):
+            k = normalizar(kw)
+            if not k:
+                continue
+            rx_k = re.compile(rf"\b{re.escape(k)}\w*")
+            if rx_k.search(t) or rx_k.search(cerca):
+                s += 3.5
+            elif rx_k.search(base):
+                s += 2.5
+        return s
+
+    s_pos = _puntaje(_RX_POS, extra_pos)
+    s_neg = _puntaje(_RX_NEG, extra_neg)
+
+    if tono_actual == "Neutro" and s_pos >= 3.0 and s_neg < 2.0:
+        return "Positivo"
+    if tono_actual in ("Neutro", "Positivo") and s_neg >= 3.5 and s_neg > s_pos * 1.2:
+        return "Negativo"
+    return tono_actual
 
 
 def tono_por_palabras_clave(titulo: str, resumen: str, umbral: float = UMBRAL_TONO) -> str:
