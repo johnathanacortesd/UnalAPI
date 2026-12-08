@@ -77,3 +77,47 @@ def test_casos_borde():
     assert agrupar_noticias_similares([], [], []) == []
     assert agrupar_noticias_similares(["x"], ["y"], [""]) == [0]
     assert len(set(agrupar_noticias_similares(["", ""], ["", ""], ["", ""]))) == 2
+
+
+def test_resumen_que_empieza_igual_o_parecido():
+    inicio = ("La Universidad Nacional de Colombia anunció este martes la apertura de inscripciones para "
+              "su programa de admisión especial dirigido a bachilleres de municipios afectados por el conflicto armado ")
+    r_a = inicio + "y explicó que el proceso estará abierto hasta el 15 de enero en su página web oficial."
+    r_b = inicio.replace("este martes", "el martes") + ("según el vicerrector, se esperan más de 8.000 aspirantes de "
+                                                        "todo el país, en especial de Cauca, Nariño y Chocó.")
+    g = agrupar_noticias_similares(["Admisión especial UNAL", "Nuevo programa PAES"], [r_a, r_b], ["", ""])
+    assert _mismo(g, 0, 1)
+
+
+# ── Tono: Negativo solo si es crítica contra la UNAL ────────────────────────
+from textos import ajustar_negativo_no_critico  # noqa: E402
+
+
+def test_unal_denuncia_no_es_negativo():
+    x = ("La Universidad Nacional ya había denunciado la presunta falsedad del diploma de la "
+         "representante Verónica Estrada.")
+    assert ajustar_negativo_no_critico("Negativo", "Polémica por el diploma de la representante", x) == "Neutro"
+
+
+def test_unal_como_fuente_no_es_negativo():
+    assert ajustar_negativo_no_critico(
+        "Negativo", "Aumenta la contaminación", "Según la Universidad Nacional, la contaminación aumentó 30%.") == "Neutro"
+
+
+def test_criticas_a_la_unal_siguen_negativas():
+    casos = [
+        "Estudiantes denuncian acoso sexual en la Universidad Nacional.",
+        "La Procuraduría abrió investigación contra la Universidad Nacional por sobrecostos.",
+        "La Universidad Nacional enfrenta un déficit de 200.000 millones.",
+        "Encapuchados bloquearon la entrada de la Ciudad Universitaria.",
+        "La Universidad Nacional denunció un déficit de 200.000 millones en su presupuesto.",
+        "Fuertes críticas a la Universidad Nacional por la elección del rector.",
+    ]
+    for x in casos:
+        assert ajustar_negativo_no_critico("Negativo", "", x) == "Negativo", x
+
+
+def test_solo_toca_negativos():
+    x = "La Universidad Nacional denunció la falsedad del diploma."
+    assert ajustar_negativo_no_critico("Positivo", "", x) == "Positivo"
+    assert ajustar_negativo_no_critico("Neutro", "", x) == "Neutro"

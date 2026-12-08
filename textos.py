@@ -113,7 +113,19 @@ _CAMPOS_AGRUPACION = {
     "titulo":  dict(min_len=20, min_prefijo=None, sim=0.82, fuerte=0.93),
     "resumen": dict(min_len=40, min_prefijo=80,   sim=0.75, fuerte=0.90),
     "texto":   dict(min_len=40, min_prefijo=80,   sim=0.80, fuerte=0.93),
+    # Comienzo del Resumen - Aclaracion: si empieza igual o casi igual, es la misma noticia
+    "inicio":  dict(min_len=90, min_prefijo=None, sim=0.80, fuerte=0.88),
 }
+_LARGO_INICIO = 220     # caracteres del comienzo del resumen que se comparan
+_LARGO_MAX_SIM = 900    # para la similitud basta con el primer tramo del texto (más rápido)
+
+
+def _inicio_resumen(texto) -> str:
+    t = _norm_agrupacion(texto)
+    if len(t) <= _LARGO_INICIO:
+        return t
+    corte = t.rfind(" ", 0, _LARGO_INICIO)
+    return t[: corte if corte > 0 else _LARGO_INICIO]
 
 
 def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
@@ -123,7 +135,8 @@ def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
 
     Dos niveles de enlace:
       * Fuerte (misma noticia): texto normalizado idéntico, un resumen que es el inicio de otro
-        (resumen truncado en otro medio) o similitud muy alta. Se une de forma transitiva
+        (resumen truncado en otro medio), resúmenes que EMPIEZAN igual o casi igual
+        (primeros ~220 caracteres) o similitud muy alta. Se une de forma transitiva
         (si A=B y B=C, entonces A, B y C van juntas aunque A y C se parezcan menos).
       * Similar: similitud alta de título o resumen. Los grupos fuertes se fusionan con enlace
         promedio: solo si al menos la mitad de los pares entre ellos son similares, para no
@@ -166,7 +179,7 @@ def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
         # 3) Similitud de caracteres (tolera tildes, erratas, palabras cambiadas)
         activos = [idx for idx, val in enumerate(norms) if len(val) >= min_len]
         if len(activos) >= 2:
-            sub = [norms[idx] for idx in activos]
+            sub = [norms[idx][:_LARGO_MAX_SIM] for idx in activos]
             mat = TfidfVectorizer(
                 analyzer="char_wb", ngram_range=(3, 5), min_df=1, dtype=np.float32
             ).fit_transform(sub)
@@ -183,6 +196,7 @@ def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
     _enlazar_campo(titulos_limpios, **_CAMPOS_AGRUPACION["titulo"])
     _enlazar_campo(resumenes, **_CAMPOS_AGRUPACION["resumen"])
     _enlazar_campo(textos, **_CAMPOS_AGRUPACION["texto"])
+    _enlazar_campo([_inicio_resumen(r) for r in resumenes], **_CAMPOS_AGRUPACION["inicio"])
 
     # Componentes fuertes
     raices = [uf.buscar(i) for i in range(n)]
@@ -264,3 +278,83 @@ def unificar_por_grupo(valores, grupos, scores=None, clases=None) -> list:
             resultado[i] = elegida
     return resultado
 
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Tono: Negativo solo cuando la noticia critica o afecta a la Universidad
+# ──────────────────────────────────────────────────────────────────────────────
+_UNAL_N = r"(?:universidad nacional(?: de colombia)?|unal|u\.? ?nacional|la nacional|la nacho|ciudad universitaria|hospital universitario nacional)"
+
+# La UNAL es quien actúa: denuncia, aclara, desmiente, informa, verifica…
+_RX_UNAL_ACTOR = re.compile(
+    _UNAL_N + r"(?:,[^,]{0,80},)?\s+(?:\w+\s+){0,3}?"
+    r"(?:denunci\w+|alert\w+|advirti\w+|aclar\w+|desminti\w+|desmient\w+|rechaz\w+|confirm\w+|"
+    r"inform\w+|certific\w+|verific\w+|nego|niega|negado|precis\w+|interpus\w+|instaur\w+|radic\w+|"
+    r"present\w+ (?:una |la )?denuncia|solicit\w+|pidi\w+|pide|exigi\w+|exige|respondi\w+|responde|"
+    r"comunic\w+|emiti\w+|se pronunci\w+|condeno|condena|lament\w+|anunci\w+|explic\w+|indic\w+|senal\w+|"
+    r"public\w+|revel\w+|reporto|reporta|demand\w+ a|acudi\w+ a la fiscalia)"
+)
+# La UNAL es fuente, autora del dato, o la institución que expidió el título de alguien
+_RX_UNAL_FUENTE = re.compile(
+    r"(?:segun|de acuerdo con|conforme a|por parte de|denunciad[oa]s? por|confirmad[oa]s? por|"
+    r"verificad[oa]s? por|informad[oa]s? por|advertid[oa]s? por)\s+(?:la |el )?" + _UNAL_N
+    + r"|(?:estudio|investigacion|investigador\w*|experto\w*|profesor\w*|docente\w*|academic\w*|analisis|"
+    r"informe|encuesta|observatorio|grupo de investigacion|egresad\w*|graduad\w*|titulo\w*|diploma\w*|"
+    r"certificado\w*|cartón|carton)\s+(?:\w+\s+){0,3}?(?:de|en|por)\s+(?:la |el )?" + _UNAL_N
+)
+# Señales de que la crítica o el problema SÍ es contra/de la Universidad
+_RX_CRITICA_UNAL = re.compile(
+    r"(?:denunci\w*|critic\w*|acus\w*|demand\w*|sancion\w*|investig\w*|reproch\w*|cuestion\w*|ataque\w*|"
+    r"queja\w*|senalamiento\w*|tutela\w*|multa\w*|rechazo)\s+(?:\w+\s+){0,4}?(?:contra|a|hacia|de|sobre)\s+(?:la |el )?" + _UNAL_N
+    + r"|" + _UNAL_N + r"\s+(?:\w+\s+){0,2}?(?:es|fue|ha sido|esta siendo|seria|sera|resulto)\s+"
+    r"(?:investigad|sancionad|demandad|criticad|denunciad|cuestionad|senalad|acusad|multad|condenad|intervenid)"
+    r"|(?:crisis|deficit|desfinanci\w*|paro|bloqueo\w*|protesta\w*|tropel\w*|disturbio\w*|encapuchad\w*|"
+    r"escandalo\w*|irregularidad\w*|corrupcion|acoso|abuso\w*|plagio|negligencia|incumplimiento\w*|"
+    r"falla\w*|cierre|hurto\w*|robo\w*|agresion\w*|violencia|toma|asamblea\w* permanente|"
+    r"perdida de (?:la )?acreditacion|caida en (?:el )?ranking)\s+(?:\w+\s+){0,3}?(?:en|de|dentro de|contra)\s+(?:la |el )?"
+    + _UNAL_N
+    + r"|" + _UNAL_N + r"\s+(?:\w+\s+){0,3}?(?:enfrenta|atraviesa|vive|sufre|padece|pierde|cae|retrocede|incumpl\w+|"
+    r"no ha pagado|adeuda|en crisis|en paro|bloquead\w+|cerrad\w+)"
+)
+
+
+# Problemas propios de la Universidad: si aparecen en las oraciones UNAL, el Negativo se mantiene
+# aunque la UNAL sea quien lo cuenta («la UNAL denunció un déficit en su presupuesto»).
+_RX_PROBLEMA_PROPIO = re.compile(
+    r"\b(?:deficit|desfinanci\w*|crisis (?:financiera|presupuestal|institucional)|paro\b|bloque\w*|tropel\w*|"
+    r"disturbio\w*|encapuchad\w*|papas? bomba|acoso\w*|abuso sexual|hurto\w*|robo\w*|corrupcion|"
+    r"irregularidad\w*|sobrecosto\w*|detrimento|hallazgo\w* fiscal\w*|deterioro|infraestructura en riesgo|"
+    r"desercion|recorte\w*|deuda\w*|asamblea\w* permanente|toma de (?:la|el) (?:edificio|rectoria|sede))"
+)
+
+
+def _norm_tono(texto) -> str:
+    try:
+        from unidecode import unidecode
+        t = unidecode(str(texto or "")).lower()
+    except ImportError:
+        t = str(texto or "").lower()
+    return re.sub(r"\s+", " ", t)
+
+
+def es_critica_a_unal(titulo, texto_unal) -> bool:
+    """True si el título o las oraciones que mencionan a la UNAL la critican o la muestran en un problema."""
+    return bool(_RX_CRITICA_UNAL.search(_norm_tono(titulo)) or _RX_CRITICA_UNAL.search(_norm_tono(texto_unal)))
+
+
+def ajustar_negativo_no_critico(tono, titulo, texto_unal) -> str:
+    """
+    Un Negativo pasa a Neutro cuando la UNAL no es el blanco de la crítica, sino quien
+    denuncia/aclara/informa, la fuente del dato o la institución que expidió un título
+    (p. ej. «La Universidad Nacional ya había denunciado la presunta falsedad del diploma de la
+    representante…»). Si hay señales de crítica o problema de la propia Universidad, se mantiene.
+    """
+    if tono != "Negativo":
+        return tono
+    t = _norm_tono(titulo)
+    x = _norm_tono(texto_unal)
+    if es_critica_a_unal(t, x) or _RX_PROBLEMA_PROPIO.search(x) or _RX_PROBLEMA_PROPIO.search(t):
+        return tono
+    if _RX_UNAL_ACTOR.search(x) or _RX_UNAL_ACTOR.search(t) or _RX_UNAL_FUENTE.search(x) or _RX_UNAL_FUENTE.search(t):
+        return "Neutro"
+    return tono
