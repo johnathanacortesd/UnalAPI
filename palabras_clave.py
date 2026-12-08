@@ -239,10 +239,11 @@ LEXICO_TONO_POSITIVO: List[Tuple[str, float]] = [
     (r"\bacreditad\w*|\balta calidad\b", 2),
     (r"\bdestac\w*|\bsobresal\w*|\breferente\b|\bpionera?\b|\borgullo\b|\baport\w*", 2),
     (r"\bgana\w*|\bobtiene\b|\bcampeon\w*|\bmedalla\w*", 2),
-    # Acciones, gestiones, eventos y participaciones
+    # Acciones, gestiones, eventos, participaciones y exaltación
     (r"\b(participa\w*|representa\w*|gestion\w*|impulsa\w*|promueve\w*|organiza\w*)\b", 1.5),
+    (r"\b(resalt\w*|exalt\w*|elogia\w*|celebra\w*|condecor\w*|invitad\w*)\b", 2.0),
     (r"\b(evento\w*|encuentro\w*|simposio\w*|festival\w*|concierto\w*|exposicion\w*|feria\w*|foro\w*|jornada\w*)\b", 1.5),
-    (r"\b(maestr[oa]\w*|egresad\w*)\b", 1.0),
+    (r"\b(sinfonic\w*|orquesta\w*|maestr[oa]\w*|egresad\w*)\b", 1.0),
 ]
 LEXICO_TONO_NEGATIVO: List[Tuple[str, float]] = [
     (r"\bdenunci\w*|\bacoso\b|\bacosador\w*|\babuso\w*|\bviolencia\w*", 3),
@@ -292,13 +293,15 @@ def refinar_tono_por_palabras_clave(
     texto_unal: str,
     resumen: str = "",
     extra_pos: Optional[Sequence[str]] = None,
-    extra_neg: Optional[Sequence[str]] = None,
 ) -> str:
     """
-    Ajusta el tono usando palabras clave cercanas a la mención UNAL en `texto`:
-    - Neutro -> Positivo cuando hay acciones, gestiones, eventos, participaciones o logros claros.
-    - Neutro / Positivo -> Negativo cuando hay críticas, acusaciones, ataques o denuncias claras.
+    Ajusta solo casos de Neutro -> Positivo usando palabras clave cercanas a la mención UNAL
+    en `texto` (acciones, gestiones, eventos, participaciones o exaltación de la marca/alias/voceros),
+    siempre que no haya señales negativas fuertes. No cambia tonos a Negativo.
     """
+    if tono_actual != "Neutro":
+        return tono_actual
+
     t = normalizar(titulo)
     base = normalizar(texto_unal or resumen)[:LONG_MAX_TEXTO]
     cerca = _ventana_cercana_unal(base)
@@ -319,12 +322,10 @@ def refinar_tono_por_palabras_clave(
         return s
 
     s_pos = _puntaje(_RX_POS, extra_pos)
-    s_neg = _puntaje(_RX_NEG, extra_neg)
+    s_neg = _puntaje(_RX_NEG, None)
 
-    if tono_actual == "Neutro" and s_pos >= 3.0 and s_neg < 2.0:
+    if s_pos >= 3.0 and s_neg < 2.0:
         return "Positivo"
-    if tono_actual in ("Neutro", "Positivo") and s_neg >= 3.5 and s_neg > s_pos * 1.2:
-        return "Negativo"
     return tono_actual
 
 
