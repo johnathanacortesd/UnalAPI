@@ -534,13 +534,14 @@ def info_pkl_repo(ruta: str, _mtime: float) -> str:
     try:
         modelo = joblib.load(ruta)
         cfg = getattr(getattr(modelo, "model", None), "config", {}) or {}
-        meta = cfg.get("metricas") or cfg.get("unal") or {}
+        meta = getattr(modelo, "metricas", None) or cfg.get("metricas") or cfg.get("unal") or {}
     except Exception as e:
         return f"{Path(ruta).name}: no se pudo leer ({e})"
     if not meta:
         return Path(ruta).name
     return (f"{Path(ruta).name} · exactitud {meta.get('exactitud_prueba', 0):.1%} · "
-            f"F1 macro {meta.get('f1_macro_prueba', 0):.1%} · entrenado {meta.get('entrenado', '?')}")
+            f"F1 macro {meta.get('f1_macro_prueba', 0):.1%} · entrenado {meta.get('entrenado', '?')}"
+            + (f" · {meta['modelo']}" if meta.get("modelo") else ""))
 
 
 def analizar_tono_con_pkl(textos, pkl_file):

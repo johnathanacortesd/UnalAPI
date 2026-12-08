@@ -68,6 +68,12 @@ Para modificar el notebook, editen `colab/construir_notebook.py` y regenérenlo 
 `python colab/construir_notebook.py colab/entrenar_tono_tema.ipynb colab/entrenar_tono_tema.py`.
 El mismo código está en [`colab/entrenar_tono_tema.py`](colab/entrenar_tono_tema.py) para pegarlo en una sola celda de Colab.
 
+**Versión optimizada para GPU (máxima precisión):** [`colab/entrenar_gpu.py`](colab/entrenar_gpu.py), solo para UnalAPI y
+con columnas `resumen`, `tono` y `tema`. Se pega en una sola celda y compite con tres modelos por campo:
+TF-IDF (regresión logística, SVM calibrada y su ensamble), Model2Vec ajustado completo en GPU, y un **híbrido**
+(promedio ponderado de las probabilidades de ambos, con el peso ajustado en validación). Exporta el mejor como un
+`VotingClassifier` o `Pipeline` estándar y, si el archivo pasa de 95 MB, comprime Model2Vec automáticamente.
+
 ## 1. LLM local con Ollama
 
 [Ollama](https://ollama.com) ejecuta modelos abiertos en su propio equipo. La app le envía el
