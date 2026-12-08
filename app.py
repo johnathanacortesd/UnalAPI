@@ -609,7 +609,7 @@ def clasificar_temas_con_pkl(textos, pkl_file, grupos=None) -> Optional[list]:
 # ======================================
 MODO_OLLAMA   = "Local gratis (Ollama)"
 MODO_PALABRAS = "Palabras clave (sin IA)"
-MODOS = ["API de OpenAI", MODO_OLLAMA, MODO_PALABRAS, "Híbrido (PKL + API)", "Solo Modelos PKL"]
+MODOS = ["Solo Modelos PKL"]
 
 
 def _secret(nombre, defecto=None):
@@ -1244,7 +1244,7 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
         s.update(label=f"✓ Completado · {info_modelo}", state="complete")
 
 
-async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="API de OpenAI"):
+async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="Solo Modelos PKL"):
     voceros = list(VOCEROS_POSITIVOS_DEFECTO) if voceros is None else voceros
     st.session_state.update({'tokens_input': 0, 'tokens_output': 0})
 
@@ -1256,6 +1256,7 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="API de OpenAI"
 
     df['Tono IA'] = SIN_CLASIFICAR
     df['Tema IA'] = SIN_CLASIFICAR
+    df['texto'] = ""
 
     if menciones_col is not None:
         is_target = df[menciones_col].astype(str).str.strip().isin([
@@ -1267,7 +1268,7 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="API de OpenAI"
     is_target = is_target.fillna(False).astype(bool)
 
     df_target = df[is_target].copy()
-    costo_ia = 0.0
+    tpkl, epkl = pkl_repo("tono"), pkl_repo("tema")
 
     titulos_all   = df[tc].fillna("").astype(str).tolist()
     resumenes_all = df[sc].fillna("").astype(str).tolist()
@@ -1275,33 +1276,31 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="API de OpenAI"
         pos_target = [i for i, v in enumerate(is_target.tolist()) if v]
         titulos_list   = [titulos_all[i] for i in pos_target]
         resumenes_list = [resumenes_all[i] for i in pos_target]
-
-        clf = crear_clasificador(bn, al, voceros, mode)
-        with st.status("Verificando modelo de IA...", expanded=True) as s:
-            modelo = await correr_ia(clf, clf.verificar())
-            s.update(label=f"✓ Modelo de IA en uso: {modelo}", state="complete")
+        extractos_list = [extraer_texto_unal(r) for r in resumenes_list]
+        resumenes_analisis = [extractos_list[i] or resumenes_list[i] for i in range(len(pos_target))]
+        txt_target = [texto_para_embedding(titulos_list[i], resumenes_analisis[i]) for i in range(len(pos_target))]
+        grupos_target = agrupar_noticias_similares(titulos_list, resumenes_list, resumenes_analisis)
 
         if not df_target.empty:
-            with st.status("Tono", expanded=True) as s:
-                pb = st.progress(0)
-                tonos = await correr_ia(clf, clf.clasificar_tonos(
-                    titulos_list, resumenes_list, _progreso(pb, "Evaluando tono")))
+            df.loc[is_target.values, 'texto'] = extractos_list
+            with st.status("Tono (PKL)", expanded=True) as s:
+                if tpkl:
+                    res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
+                    tonos = aplicar_voceros([r["tono"] for r in res], titulos_list, resumenes_list, voceros) if res else ["N/A"] * len(pos_target)
+                    tonos = unificar_por_grupo(tonos, grupos_target)
+                else:
+                    tonos = ["N/A"] * len(pos_target)
                 df.loc[is_target.values, 'Tono IA'] = tonos
                 s.update(label="✓ Tono", state="complete")
 
-        # El tema se clasifica en TODAS las notas: ninguna queda "Sin clasificar".
-        with st.status("Clasificación de Tema", expanded=True) as s:
-            pb = st.progress(0)
-            temas = await correr_ia(clf, clf.clasificar_temas(
-                titulos_all, resumenes_all, _progreso(pb, "Clasificando tema")))
-            df['Tema IA'] = [asegurar_tema(temas[i], titulos_all[i], resumenes_all[i]) for i in range(len(df))]
-            s.update(label="✓ Tema clasificado", state="complete")
+            with st.status("Tema (PKL)", expanded=True) as s:
+                temas = clasificar_temas_con_pkl(txt_target, epkl, grupos=grupos_target) if epkl else [None] * len(pos_target)
+                temas = [asegurar_tema(temas[i], titulos_list[i], resumenes_analisis[i]) for i in range(len(pos_target))]
+                temas = unificar_por_grupo(temas, grupos_target)
+                df.loc[is_target.values, 'Tema IA'] = temas
+                s.update(label="✓ Tema clasificado", state="complete")
 
-        await clf.cerrar()
-        reportar_errores_ia(clf)
-        costo_ia = costo_total_ia(clf)
-
-    st.session_state['quick_cost'] = f"${costo_ia:.4f} USD"
+    st.session_state['quick_cost'] = "$0.0000 USD"
     return df
 
 
@@ -1358,7 +1357,7 @@ def render_quick_tab():
             bn  = st.text_input("Marca",     value="Universidad Nacional")
             bat = st.text_input("Alias (;)", value="Universidad Nacional de Colombia; UNAL")
             vqt = st.text_input("Voceros con tono positivo (;)", value=VOCEROS_DEFECTO_TXT)
-            qmode = st.radio("Motor", ["API de OpenAI", MODO_OLLAMA, MODO_PALABRAS], index=0, horizontal=True)
+            st.caption("Motor: **Solo Modelos PKL** (del repositorio, sin API key)")
             if st.form_submit_button("Analizar", use_container_width=True, type="primary"):
                 if not bn:
                     st.error("Indica la marca.")
@@ -1366,7 +1365,7 @@ def render_quick_tab():
                     al = [a.strip() for a in bat.split(";") if a.strip()]
                     with st.spinner("Procesando..."):
                         st.session_state.quick_result = asyncio.run(
-                            run_quick_async(st.session_state.quick_df.copy(), tc, sc, bn, al, leer_voceros(vqt), qmode)
+                            run_quick_async(st.session_state.quick_df.copy(), tc, sc, bn, al, leer_voceros(vqt), "Solo Modelos PKL")
                         )
                     st.rerun()
         if st.button("Otro archivo"):
@@ -1387,10 +1386,10 @@ def main():
     <div class="app-header">
         <div class="app-header-icon">◈</div>
         <div class="app-header-text">
-            <div class="app-header-title">Análisis de Noticias - Universidad Nacional - API</div>
-            <div class="app-header-version">v20.0 · GPT Luna · Taxonomía fija 23 categorías · Realizado por Johnathan Cortés</div>
+            <div class="app-header-title">Análisis de Noticias - Universidad Nacional</div>
+            <div class="app-header-version">v21.0 · Modelos PKL (Sin API) · Taxonomía fija 23 categorías · Realizado por Johnathan Cortés</div>
         </div>
-        <div class="app-header-badge">IA</div>
+        <div class="app-header-badge">PKL</div>
     </div>""", unsafe_allow_html=True)
 
     tab1, tab2 = st.tabs(["Análisis Completo", "Análisis Rápido"])
@@ -1409,10 +1408,8 @@ def main():
             with cr:
                 mode = st.radio(
                     "Modo de análisis",
-                    MODOS, index=MODOS.index("Solo Modelos PKL"), key="mode",
-                    help=("PKL: modelos entrenados en Colab (colab/entrenar_tono_tema.ipynb), sin API key. "
-                          "Local gratis (Ollama): LLM abierto en tu equipo. "
-                          "Palabras clave: reglas, sin IA ni descargas."),
+                    MODOS, index=0, key="mode",
+                    help="Clasificación automática con los modelos PKL del repositorio (sin API key).",
                 )
 
             if "PKL" in mode:
@@ -1512,7 +1509,7 @@ def main():
         render_quick_tab()
 
     st.markdown(
-        '<div class="footer">v20.0 · Análisis de Noticias con IA · Taxonomía fija 23 categorías · Johnathan Cortés ©</div>',
+        '<div class="footer">v21.0 · Modelos PKL (Sin API) · Taxonomía fija 23 categorías · Johnathan Cortés ©</div>',
         unsafe_allow_html=True
     )
 
