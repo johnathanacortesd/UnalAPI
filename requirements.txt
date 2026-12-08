@@ -3,7 +3,7 @@ pandas
 openpyxl
 openai>=1.60.0
 tqdm
-scikit-learn
+scikit-learn==1.9.1
 unidecode
 nltk
 joblib
