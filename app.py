@@ -1371,24 +1371,14 @@ def main():
                           "Palabras clave: reglas, sin IA ni descargas."),
                 )
 
-            tpkl, epkl = None, None
             if "PKL" in mode:
                 st.markdown('<div class="sec-label">Modelos PKL</div>', unsafe_allow_html=True)
                 for campo in ("tono", "tema"):
                     ruta = pkl_repo(campo)
                     if ruta:
                         st.caption(f"✅ Del repositorio: {info_pkl_repo(ruta, os.path.getmtime(ruta))}")
-                if pkl_repo("tono") or pkl_repo("tema"):
-                    st.caption("Sube un .pkl solo si quieres reemplazar temporalmente el del repositorio.")
-                p1, p2 = st.columns(2)
-                tpkl = p1.file_uploader(
-                    "Modelo de Sentimiento (.pkl)", type=["pkl"], key="tpkl",
-                    help="Pipeline sklearn para clasificar tono"
-                )
-                epkl = p2.file_uploader(
-                    "Modelo de Temas (.pkl)", type=["pkl"], key="epkl",
-                    help="Pipeline sklearn que devuelve nombres de la taxonomía fija"
-                )
+                    else:
+                        st.warning(f"Falta modelos/modelo_{campo}.pkl en el repositorio.")
 
             # Mostrar taxonomía disponible
             with st.expander("📋 Ver las 23 categorías de tema disponibles", expanded=False):
