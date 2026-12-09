@@ -14,3 +14,4 @@ requests
 beautifulsoup4
 starlette<0.40.0
 model2vec==0.11.0
+python-calamine

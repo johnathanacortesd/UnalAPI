@@ -31,6 +31,7 @@ from clasificador import (
 )
 from textos import (
     agrupar_noticias_similares,
+    ajustar_tono_por_grupo,
     extraer_texto_unal,
     normalize_title_for_comparison,
     texto_para_embedding,
@@ -347,8 +348,28 @@ def load_local_config():
             return f
     return None
 
+def _leer_hojas_config(config_source):
+    """Lee solo las hojas Regiones e Internet. Con python-calamine no se cargan los estilos del
+    archivo (Configuracion.xlsx tiene decenas de miles y openpyxl tarda ~15 s en leerlos)."""
+    try:
+        return pd.read_excel(config_source, sheet_name=["Regiones", "Internet"], engine="calamine")
+    except Exception:
+        return pd.read_excel(config_source, sheet_name=["Regiones", "Internet"], engine="openpyxl")
+
+
+@st.cache_data(show_spinner=False)
+def _load_config_cache(ruta: str, mtime: float):
+    return _construir_mapas(_leer_hojas_config(ruta))
+
+
 def load_config(config_source):
-    config_sheets = pd.read_excel(config_source, sheet_name=None, engine='openpyxl')
+    if isinstance(config_source, (str, Path)) and Path(config_source).exists():
+        ruta = str(config_source)
+        return _load_config_cache(ruta, os.path.getmtime(ruta))
+    return _construir_mapas(_leer_hojas_config(config_source))
+
+
+def _construir_mapas(config_sheets):
     region_map = pd.Series(
         config_sheets['Regiones'].iloc[:, 1].values,
         index=config_sheets['Regiones'].iloc[:, 0].astype(str).str.lower().str.strip()
@@ -534,11 +555,16 @@ def pkl_repo(campo: str) -> Optional[str]:
     return str(ruta) if ruta.exists() else None
 
 
+@st.cache_resource(show_spinner=False, max_entries=4)
+def _cargar_pkl_cache(ruta: str, mtime: float):
+    return joblib.load(ruta)
+
+
 @st.cache_resource(show_spinner=False)
-def info_pkl_repo(ruta: str, _mtime: float) -> str:
+def info_pkl_repo(ruta: str, mtime: float) -> str:
     """Resumen legible del .pkl del repositorio (métricas guardadas por el notebook de Colab)."""
     try:
-        modelo = joblib.load(ruta)
+        modelo = _cargar_pkl_cache(ruta, mtime)
         cfg = getattr(getattr(modelo, "model", None), "config", {}) or {}
         meta = cfg.get("metricas") or cfg.get("unal") or {}
     except Exception as e:
@@ -547,6 +573,15 @@ def info_pkl_repo(ruta: str, _mtime: float) -> str:
         return Path(ruta).name
     return (f"{Path(ruta).name} · exactitud {meta.get('exactitud_prueba', 0):.1%} · "
             f"F1 macro {meta.get('f1_macro_prueba', 0):.1%} · entrenado {meta.get('entrenado', '?')}")
+
+
+def cargar_pkl(pkl_file):
+    """Carga un .pkl una sola vez por sesión del servidor (antes se leía del disco en cada proceso)."""
+    if isinstance(pkl_file, (str, Path)) and Path(pkl_file).exists():
+        return _cargar_pkl_cache(str(pkl_file), os.path.getmtime(pkl_file))
+    if hasattr(pkl_file, "seek"):
+        pkl_file.seek(0)
+    return joblib.load(pkl_file)
 
 
 def _predecir_pkl(pipeline, textos, grupos=None):
@@ -564,7 +599,7 @@ def _predecir_pkl(pipeline, textos, grupos=None):
 
 def analizar_tono_con_pkl(textos, pkl_file, grupos=None):
     try:
-        pipeline = joblib.load(pkl_file)
+        pipeline = cargar_pkl(pkl_file)
         TM = {1: "Positivo", "1": "Positivo", 0: "Neutro", "0": "Neutro", -1: "Negativo", "-1": "Negativo"}
         preds = _predecir_pkl(pipeline, textos, grupos=grupos)
         return [{"tono": TM.get(p, str(p).title())} for p in preds]
@@ -590,7 +625,7 @@ def _fallback_tema_semantico(raw: str) -> str:
 
 def clasificar_temas_con_pkl(textos, pkl_file, grupos=None) -> Optional[list]:
     try:
-        pipeline = joblib.load(pkl_file)
+        pipeline = cargar_pkl(pkl_file)
         predicciones = _predecir_pkl(pipeline, textos, grupos=grupos)
         resultados = []
         for p in predicciones:
@@ -762,21 +797,42 @@ def detectar_duplicados_avanzado(rows, km):
                 else:
                     seen_bcast[k] = i
 
+    umbral = SIMILARITY_THRESHOLD_TITULOS
     for idxs in tb.values():
         if len(idxs) < 2: continue
-        for i in range(len(idxs)):
-            for j in range(i + 1, len(idxs)):
-                a, b = idxs[i], idxs[j]
-                if processed[a].get("is_duplicate") or processed[b].get("is_duplicate"): continue
-                ta  = normalize_title_for_comparison(processed[a].get(km["titulo"]))
-                tb_ = normalize_title_for_comparison(processed[b].get(km["titulo"]))
-                if ta and tb_ and SequenceMatcher(None, ta, tb_).ratio() >= SIMILARITY_THRESHOLD_TITULOS:
-                    if len(ta) < len(tb_):
-                        processed[a]["is_duplicate"] = True
-                        processed[a][km["idduplicada"]] = processed[b].get(km["idnoticia"], "")
+        # Títulos normalizados una sola vez por fila (antes se recalculaban en cada par)
+        tit = {i: normalize_title_for_comparison(processed[i].get(km["titulo"])) for i in idxs}
+        # Ordenados por largo: SequenceMatcher.ratio() <= 2*min/(la+lb), así que en cuanto el
+        # largo del siguiente título ya no permite llegar al umbral se corta el recorrido.
+        orden = sorted((i for i in idxs if tit[i]), key=lambda i: len(tit[i]))
+        for p, a in enumerate(orden):
+            if processed[a].get("is_duplicate"): continue
+            ta = tit[a]
+            la = len(ta)
+            sm = SequenceMatcher(None, autojunk=False)
+            sm.set_seq2(ta)
+            for b in orden[p + 1:]:
+                tb_ = tit[b]
+                if 2.0 * la / (la + len(tb_)) < umbral:
+                    break
+                if processed[b].get("is_duplicate"): continue
+                if ta == tb_:
+                    es_dup = True
+                else:
+                    sm.set_seq1(tb_)
+                    es_dup = (sm.real_quick_ratio() >= umbral and sm.quick_ratio() >= umbral
+                              and sm.ratio() >= umbral)
+                if es_dup:
+                    a_, b_ = (a, b) if a < b else (b, a)   # se conserva la primera aparición como original
+                    ta_, tb2 = tit[a_], tit[b_]
+                    if len(ta_) < len(tb2):
+                        processed[a_]["is_duplicate"] = True
+                        processed[a_][km["idduplicada"]] = processed[b_].get(km["idnoticia"], "")
                     else:
-                        processed[b]["is_duplicate"] = True
-                        processed[b][km["idduplicada"]] = processed[a].get(km["idnoticia"], "")
+                        processed[b_]["is_duplicate"] = True
+                        processed[b_][km["idduplicada"]] = processed[a_].get(km["idnoticia"], "")
+                    if processed[a].get("is_duplicate"):
+                        break
 
     return processed
 
@@ -966,6 +1022,7 @@ def generate_output_excel(rows, km):
             cell = ws.cell(row=1, column=i)
             cell.font = font_header
 
+        current_row = 1
         for row in sheet_rows:
             row_copy = dict(row)
             tk = km.get("titulo")
@@ -1003,7 +1060,7 @@ def generate_output_excel(rows, km):
                 out.append(cv)
             ws.append(out)
 
-            current_row = ws.max_row
+            current_row += 1   # ws.max_row recorre toda la hoja en cada llamada (lento con miles de filas)
             for ci, url in links.items():
                 cell = ws.cell(row=current_row, column=ci)
                 cell.hyperlink = url
@@ -1193,6 +1250,8 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                         st.stop()
                     tonos = aplicar_voceros([r["tono"] for r in res], titulos_target, resumenes_target, voceros)
                     tonos = unificar_por_grupo(tonos, grupos_target)
+                    # Negativo solo si critica a la UNAL; si la UNAL denuncia/aclara → Positivo (por grupo)
+                    tonos = ajustar_tono_por_grupo(tonos, grupos_target, titulos_target, resumenes_analisis)
                 elif clf is not None and mode != "Solo Modelos PKL":
                     tonos = await correr_ia(clf, clf.clasificar_tonos(titulos_target, resumenes_analisis))
                     tonos = unificar_por_grupo(tonos, grupos_target)
@@ -1298,8 +1357,12 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="Solo Modelos P
             with st.status("Tono (PKL)", expanded=True) as s:
                 if tpkl:
                     res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
-                    tonos = aplicar_voceros([r["tono"] for r in res], titulos_list, resumenes_list, voceros) if res else ["N/A"] * len(pos_target)
-                    tonos = unificar_por_grupo(tonos, grupos_target)
+                    if res:
+                        tonos = aplicar_voceros([r["tono"] for r in res], titulos_list, resumenes_list, voceros)
+                        tonos = unificar_por_grupo(tonos, grupos_target)
+                        tonos = ajustar_tono_por_grupo(tonos, grupos_target, titulos_list, resumenes_analisis)
+                    else:
+                        tonos = ["N/A"] * len(pos_target)
                 else:
                     tonos = ["N/A"] * len(pos_target)
                 df.loc[is_target.values, 'Tono IA'] = tonos
