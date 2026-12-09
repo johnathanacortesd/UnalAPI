@@ -121,3 +121,40 @@ def test_solo_toca_negativos():
     x = "La Universidad Nacional denunció la falsedad del diploma."
     assert ajustar_negativo_no_critico("Positivo", "", x) == "Positivo"
     assert ajustar_negativo_no_critico("Neutro", "", x) == "Neutro"
+
+
+def test_titulos_similares_por_palabras_clave():
+    pares = [
+        ("Universidad Nacional abre convocatoria de admisión 2027", "UNAL abre convocatoria de admisión para 2027"),
+        ("Polémica por diploma falso de Verónica Estrada",
+         "Polémica por el diploma falso de la representante Verónica Estrada"),
+        ("Rector de la UNAL advierte crisis financiera", "Rector de la Universidad Nacional advierte crisis financiera"),
+    ]
+    for a, b in pares:
+        g = agrupar_noticias_similares([a, b], ["resumen a distinto " * 5, "otro texto b diferente " * 5], ["", ""])
+        assert g[0] == g[1], (a, b)
+    g = agrupar_noticias_similares(
+        ["Verónica Estrada presenta proyecto de ley de educación", "Verónica Estrada: diploma falso de la Universidad Nacional"],
+        ["resumen a distinto " * 5, "otro texto b diferente " * 5], ["", ""])
+    assert g[0] != g[1]
+
+
+from textos import ajustar_tono_por_grupo  # noqa: E402
+
+
+def test_unal_denuncia_falsedad_es_positivo_en_todo_el_grupo():
+    x = ("La Universidad Nacional ya había denunciado la presunta falsedad del diploma de la "
+         "representante Verónica Estrada.")
+    tonos = ajustar_tono_por_grupo(
+        ["Negativo", "Negativo", "Negativo"], [0, 0, 0],
+        ["Diploma de Estrada", "Estrada en polémica", "Diploma falso"],
+        [x, "La representante estudió en la Universidad Nacional, según su hoja de vida.", ""])
+    assert tonos == ["Positivo", "Positivo", "Positivo"]
+
+
+def test_grupo_con_critica_a_unal_conserva_negativo():
+    tonos = ajustar_tono_por_grupo(
+        ["Negativo", "Negativo"], [0, 0], ["", ""],
+        ["La Universidad Nacional denunció la falsedad del diploma.",
+         "Fuertes críticas a la Universidad Nacional por no detectar el diploma falso."])
+    assert tonos == ["Negativo", "Negativo"]

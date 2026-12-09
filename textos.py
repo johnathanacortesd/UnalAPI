@@ -128,6 +128,51 @@ def _inicio_resumen(texto) -> str:
     return t[: corte if corte > 0 else _LARGO_INICIO]
 
 
+_STOP_TITULO = set("""
+a al ante bajo con contra de del desde durante e el en entre es esta este esto estos estas fue ha han hasta
+la las le les lo los mas o para pero por que se segun sin sobre su sus tras un una uno unos unas y ya
+como cual cuando donde muy no si ser son sera seria habria habia hay tiene tienen nuevo nueva
+""".split())
+_RX_ALIAS_TITULO = re.compile(
+    r"\b(?:universidad nacional(?: de colombia)?|unal|u nacional|la nacho|hospital universitario nacional|un radio|unimedios)\b"
+)
+
+
+def _tokens_titulo(titulo) -> frozenset:
+    """Palabras clave del título: sin el sufijo del medio, sin alias de la UNAL ni palabras vacías,
+    recortadas a 4 letras para que falso/falsedad o bloquean/bloqueo coincidan."""
+    t = _norm_agrupacion(normalize_title_for_comparison(titulo) if isinstance(titulo, str) else titulo)
+    t = _RX_ALIAS_TITULO.sub(" ", t)
+    return frozenset(w[:4] for w in t.split() if w not in _STOP_TITULO and (len(w) > 2 or w.isdigit()))
+
+
+def _enlaces_por_palabras(conjuntos, min_tokens=3, sim=0.75, fuerte=1.0, min_fuerte=4):
+    """Pares de títulos que comparten la mayoría de sus palabras clave (coeficiente de solapamiento)."""
+    import numpy as np
+    from scipy import sparse
+    vocab = {}
+    filas, cols = [], []
+    for i, c in enumerate(conjuntos):
+        if len(c) >= min_tokens:
+            for w in c:
+                filas.append(i)
+                cols.append(vocab.setdefault(w, len(vocab)))
+    if not vocab:
+        return [], []
+    n = len(conjuntos)
+    B = sparse.csr_matrix((np.ones(len(filas), dtype=np.float32), (filas, cols)), shape=(n, len(vocab)))
+    inter = (B @ B.T).tocoo()
+    tam = np.asarray(B.sum(axis=1)).ravel()
+    m = inter.row != inter.col
+    r, c, v = inter.row[m], inter.col[m], inter.data[m]
+    menor = np.minimum(tam[r], tam[c])
+    coef = v / np.maximum(menor, 1)
+    similares = coef >= sim
+    fuertes = (coef >= fuerte) & (menor >= min_fuerte)
+    return (list(zip(r[similares].tolist(), c[similares].tolist())),
+            list(zip(r[fuertes].tolist(), c[fuertes].tolist())))
+
+
 def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
     """
     Agrupa noticias iguales o similares por Título, Resumen - Aclaracion o texto (extracto UNAL)
@@ -191,6 +236,13 @@ def agrupar_noticias_similares(titulos, resumenes, textos) -> list:
             cols.extend(b.tolist())
             for x, y in zip(a[s >= fuerte].tolist(), b[s >= fuerte].tolist()):
                 uf.unir(x, y)
+
+    sim_tit, fuertes_tit = _enlaces_por_palabras([_tokens_titulo(t) for t in titulos])
+    for a, b in sim_tit:
+        filas.append(a)
+        cols.append(b)
+    for a, b in fuertes_tit:
+        uf.unir(a, b)
 
     titulos_limpios = [normalize_title_for_comparison(t) if isinstance(t, str) else t for t in titulos]
     _enlazar_campo(titulos_limpios, **_CAMPOS_AGRUPACION["titulo"])
@@ -340,6 +392,62 @@ def _norm_tono(texto) -> str:
 def es_critica_a_unal(titulo, texto_unal) -> bool:
     """True si el título o las oraciones que mencionan a la UNAL la critican o la muestran en un problema."""
     return bool(_RX_CRITICA_UNAL.search(_norm_tono(titulo)) or _RX_CRITICA_UNAL.search(_norm_tono(texto_unal)))
+
+
+# La UNAL actúa para defenderse o defender la verdad (denuncia, desmiente, aclara…) → Positivo
+_RX_UNAL_DEFIENDE = re.compile(
+    _UNAL_N + r"(?:,[^,]{0,80},)?\s+(?:\w+\s+){0,3}?"
+    r"(?:denunci\w+|desminti\w+|desmient\w+|aclar\w+|alert\w+|advirti\w+ sobre|rechaz\w+|"
+    r"verific\w+|nego|niega|interpus\w+|instaur\w+|present\w+ (?:una |la )?denuncia|acudi\w+ a la fiscalia|"
+    r"confirm\w+ (?:la |que )?(?:falsedad|fals\w+|no (?:es|era|fue|corresponde))|"
+    r"certific\w+ que (?:no|nunca)|tom\w+ (?:medidas|acciones legales))"
+    r"|(?:denunciad[oa]s?|desmentid[oa]s?|alertad[oa]s?) por (?:la |el )?" + _UNAL_N
+)
+
+
+def tono_por_rol_unal(titulo, texto_unal):
+    """
+    Decide el tono según el papel de la UNAL en la noticia, o None si no aplica:
+      * Crítica o problema propio de la Universidad → None (se respeta el modelo).
+      * La UNAL denuncia/desmiente/aclara para defenderse → "Positivo".
+      * La UNAL solo es fuente, informa o expidió el título de alguien → "Neutro".
+    """
+    t = _norm_tono(titulo)
+    x = _norm_tono(texto_unal)
+    if es_critica_a_unal(t, x) or _RX_PROBLEMA_PROPIO.search(x) or _RX_PROBLEMA_PROPIO.search(t):
+        return None
+    if _RX_UNAL_DEFIENDE.search(x) or _RX_UNAL_DEFIENDE.search(t):
+        return "Positivo"
+    if _RX_UNAL_ACTOR.search(x) or _RX_UNAL_ACTOR.search(t) or _RX_UNAL_FUENTE.search(x) or _RX_UNAL_FUENTE.search(t):
+        return "Neutro"
+    return None
+
+
+def ajustar_tono_por_grupo(tonos, grupos, titulos, textos_unal) -> list:
+    """
+    Aplica `tono_por_rol_unal` a cada grupo de noticias similares (todas juntas), para que la regla
+    no se pierda en el voto de mayoría. Solo corrige Negativos (a Neutro o Positivo) y Neutros
+    a Positivo cuando la UNAL se defiende; nunca baja un Positivo. Si alguna noticia del grupo
+    critica a la UNAL, el grupo conserva el tono del modelo.
+    """
+    from collections import defaultdict
+    miembros = defaultdict(list)
+    for i, g in enumerate(grupos if grupos else range(len(tonos))):
+        miembros[g].append(i)
+    out = list(tonos)
+    for idxs in miembros.values():
+        decisiones = [tono_por_rol_unal(titulos[i], textos_unal[i]) for i in idxs]
+        if any(d is None and (_RX_PROBLEMA_PROPIO.search(_norm_tono(textos_unal[i]))
+                              or es_critica_a_unal(titulos[i], textos_unal[i]))
+               for d, i in zip(decisiones, idxs)):
+            continue
+        objetivo = "Positivo" if "Positivo" in decisiones else ("Neutro" if "Neutro" in decisiones else None)
+        if objetivo is None:
+            continue
+        for i in idxs:
+            if out[i] == "Negativo" or (objetivo == "Positivo" and out[i] == "Neutro"):
+                out[i] = objetivo
+    return out
 
 
 def ajustar_negativo_no_critico(tono, titulo, texto_unal) -> str:

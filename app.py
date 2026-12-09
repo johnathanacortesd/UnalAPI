@@ -31,7 +31,7 @@ from clasificador import (
 )
 from textos import (
     agrupar_noticias_similares,
-    ajustar_negativo_no_critico,
+    ajustar_tono_por_grupo,
     extraer_texto_unal,
     normalize_title_for_comparison,
     texto_para_embedding,
@@ -1248,10 +1248,10 @@ async def run_full_process_async(df_file, bn, ba, tpkl, epkl, mode, voceros=None
                     res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
                     if res is None:
                         st.stop()
-                    tonos = [ajustar_negativo_no_critico(r["tono"], titulos_target[i], resumenes_analisis[i])
-                             for i, r in enumerate(res)]
-                    tonos = aplicar_voceros(tonos, titulos_target, resumenes_target, voceros)
+                    tonos = aplicar_voceros([r["tono"] for r in res], titulos_target, resumenes_target, voceros)
                     tonos = unificar_por_grupo(tonos, grupos_target)
+                    # Negativo solo si critica a la UNAL; si la UNAL denuncia/aclara → Positivo (por grupo)
+                    tonos = ajustar_tono_por_grupo(tonos, grupos_target, titulos_target, resumenes_analisis)
                 elif clf is not None and mode != "Solo Modelos PKL":
                     tonos = await correr_ia(clf, clf.clasificar_tonos(titulos_target, resumenes_analisis))
                     tonos = unificar_por_grupo(tonos, grupos_target)
@@ -1358,12 +1358,11 @@ async def run_quick_async(df, tc, sc, bn, al, voceros=None, mode="Solo Modelos P
                 if tpkl:
                     res = analizar_tono_con_pkl(txt_target, tpkl, grupos=grupos_target)
                     if res:
-                        tonos = [ajustar_negativo_no_critico(r["tono"], titulos_list[i], resumenes_analisis[i])
-                                 for i, r in enumerate(res)]
-                        tonos = aplicar_voceros(tonos, titulos_list, resumenes_list, voceros)
+                        tonos = aplicar_voceros([r["tono"] for r in res], titulos_list, resumenes_list, voceros)
+                        tonos = unificar_por_grupo(tonos, grupos_target)
+                        tonos = ajustar_tono_por_grupo(tonos, grupos_target, titulos_list, resumenes_analisis)
                     else:
                         tonos = ["N/A"] * len(pos_target)
-                    tonos = unificar_por_grupo(tonos, grupos_target)
                 else:
                     tonos = ["N/A"] * len(pos_target)
                 df.loc[is_target.values, 'Tono IA'] = tonos
